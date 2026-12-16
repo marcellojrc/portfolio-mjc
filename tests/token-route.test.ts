@@ -207,4 +207,66 @@ describe('Endpoint POST /api/admin/upload/token', () => {
     const data = await res.json();
     expect(data.error).toContain('não foi encontrado');
   });
+
+  it('aceita webhook blob.upload-completed dos servidores da Vercel SEM cookie de sessão (não devolve 401)', async () => {
+    vi.mocked(auth.getSession).mockResolvedValue(null);
+    vi.mocked(blobClient.handleUploadPresigned).mockResolvedValue({
+      type: 'blob.upload-completed',
+      response: 'ok',
+    } as any);
+
+    const req = new Request('http://localhost:3000/api/admin/upload/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-vercel-signature': 'ed25519_sig_test',
+      },
+      body: JSON.stringify({
+        type: 'blob.upload-completed',
+        payload: {
+          blob: {
+            url: 'https://store.public.blob.vercel-storage.com/projects/foto.jpg',
+            pathname: 'projects/foto.jpg',
+          },
+          tokenPayload: JSON.stringify({ userId: 'usr_admin' }),
+        },
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.response).toBe('ok');
+  });
+
+  it('sinaliza BLOB_PREFER_CLIENT_TOKEN (409) em generate-presigned-url quando apenas BLOB_READ_WRITE_TOKEN está ativo sem BLOB_STORE_ID', async () => {
+    delete process.env.BLOB_STORE_ID;
+    process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_token_123';
+
+    const mockSession = {
+      userId: 'usr_admin',
+      email: 'admin@example.com',
+      name: 'Admin',
+      role: 'ADMIN' as const,
+    };
+    vi.mocked(auth.getSession).mockResolvedValue(mockSession);
+    vi.mocked(auth.requireRoles).mockReturnValue(null);
+
+    const req = new Request('http://localhost:3000/api/admin/upload/token', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'blob.generate-presigned-url',
+        payload: {
+          pathname: 'projects/foto.jpg',
+          clientPayload: null,
+          multipart: true,
+        },
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(409);
+    const data = await res.json();
+    expect(data.code).toBe('BLOB_PREFER_CLIENT_TOKEN');
+  });
 });

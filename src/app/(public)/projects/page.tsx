@@ -34,6 +34,7 @@ export default async function ProjectsPage() {
       location: true,
       year: true,
       area: true,
+      role: true,
       coverImage: true,
       description: true,
       software: true,

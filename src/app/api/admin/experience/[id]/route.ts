@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession, requireRoles } from '@/lib/auth';
 import { experienceSchema } from '@/schemas';
+import { revalidatePortfolioPaths } from '@/lib/revalidate';
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -38,6 +39,8 @@ export async function PUT(request: Request, { params }: Props) {
       },
     });
 
+    revalidatePortfolioPaths();
+
     return NextResponse.json({ success: true, experience: updated });
   } catch (error) {
     console.error('Erro ao atualizar experiência:', error);
@@ -45,7 +48,7 @@ export async function PUT(request: Request, { params }: Props) {
   }
 }
 
-export async function DELETE(request: Request, { params }: Props) {
+export async function DELETE(_request: Request, { params }: Props) {
   const session = await getSession();
   const authError = requireRoles(session, ['ADMIN']);
   if (authError) return authError;
@@ -64,6 +67,8 @@ export async function DELETE(request: Request, { params }: Props) {
         details: `Experiência removida: "${deleted.role}" em ${deleted.organization}.`,
       },
     });
+
+    revalidatePortfolioPaths();
 
     return NextResponse.json({ success: true, id: deleted.id });
   } catch (error) {

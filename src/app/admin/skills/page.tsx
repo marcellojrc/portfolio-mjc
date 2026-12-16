@@ -2,17 +2,34 @@
 
 import { useState, useEffect } from 'react';
 import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  rectSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
   Wrench,
   Plus,
   Save,
-  Trash2,
   ArrowUp,
   ArrowDown,
   Loader2,
-  CheckCircle2,
-  AlertCircle,
   X,
+  GripVertical,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { safeFetchJson } from '@/lib/api-client';
 
 interface SkillItem {
   id: string;
@@ -33,15 +50,142 @@ const CATEGORIES = [
 
 const LEVELS = ['Avançado', 'Intermédio', 'Básico', 'Ferramenta'];
 
+function SortableSkillCard({
+  skill,
+  idx,
+  total,
+  confirmDeleteId,
+  onMove,
+  onEdit,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: {
+  skill: SkillItem;
+  idx: number;
+  total: number;
+  confirmDeleteId: string | null;
+  onMove: (index: number, direction: 'up' | 'down') => void;
+  onEdit: (s: SkillItem) => void;
+  onRequestDelete: (id: string) => void;
+  onConfirmDelete: (id: string) => void;
+  onCancelDelete: () => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: skill.id,
+  });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    zIndex: isDragging ? 20 : undefined,
+    opacity: isDragging ? 0.85 : 1,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`p-5 border bg-[#141416] transition-colors flex flex-col justify-between space-y-4 ${
+        isDragging ? 'border-[#e8342a] ring-1 ring-[#e8342a]' : 'border-[#f5f1ea]/10 hover:border-[#f5f1ea]/30'
+      }`}
+    >
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              {...attributes}
+              {...listeners}
+              className="text-[#f5f1ea]/40 hover:text-[#e8342a] cursor-grab active:cursor-grabbing touch-none"
+              title="Arraste para reordenar"
+              aria-label={`Arrastar ${skill.name}`}
+            >
+              <GripVertical className="w-4 h-4" />
+            </button>
+            <span className="text-[10px] font-mono uppercase text-[#e8342a] tracking-wider">
+              {skill.category}
+            </span>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 bg-[#f5f1ea]/5 text-[#f5f1ea]/70 border border-[#f5f1ea]/10">
+            {skill.level}
+          </span>
+        </div>
+        <h4 className="font-display text-lg text-[#f5f1ea]">{skill.name}</h4>
+      </div>
+
+      {confirmDeleteId === skill.id ? (
+        <div className="pt-3 border-t border-red-500/30 flex items-center justify-between text-[10px]">
+          <span className="text-red-300">Eliminar?</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onConfirmDelete(skill.id)}
+              className="px-2 py-1 bg-red-600 text-white font-display uppercase"
+            >
+              Sim
+            </button>
+            <button
+              type="button"
+              onClick={onCancelDelete}
+              className="px-2 py-1 border border-[#f5f1ea]/20 text-[#f5f1ea] font-display uppercase"
+            >
+              Não
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between pt-3 border-t border-[#f5f1ea]/10">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={idx === 0}
+              onClick={() => onMove(idx, 'up')}
+              title="Mover para trás"
+              className="p-1 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={idx === total - 1}
+              onClick={() => onMove(idx, 'down')}
+              title="Mover para a frente"
+              className="p-1 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onEdit(skill)}
+              className="text-[11px] font-display uppercase tracking-wider text-[#f5f1ea]/75 hover:text-white"
+            >
+              Editar
+            </button>
+            <button
+              type="button"
+              onClick={() => onRequestDelete(skill.id)}
+              className="text-[11px] font-display uppercase tracking-wider text-red-400 hover:text-red-300"
+            >
+              Eliminar
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AdminSkillsPage() {
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
-  );
-
+  const [saving, setSaving] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -50,18 +194,25 @@ export default function AdminSkillsPage() {
     order: 0,
   });
 
-  async function loadSkills() {
-    setLoading(true);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+
+  async function loadSkills(silent = false) {
+    if (!silent) setLoading(true);
     try {
-      const res = await fetch('/api/admin/skills');
-      const data = await res.json();
+      const data = await safeFetchJson<{
+        success: boolean;
+        skills?: SkillItem[];
+      }>('/api/admin/skills');
       if (data.success && data.skills) {
         setSkills(data.skills);
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Não foi possível carregar as competências.' });
+      toast.error('Não foi possível carregar as competências.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -93,95 +244,91 @@ export default function AdminSkillsPage() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
+    setSaving(true);
 
     const isEdit = !!editingId;
     const url = isEdit ? `/api/admin/skills/${editingId}` : '/api/admin/skills';
     const method = isEdit ? 'PUT' : 'POST';
 
     try {
-      const res = await fetch(url, {
+      const data = await safeFetchJson<{ success: boolean; error?: string }>(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Erro ao gravar competência.');
-      }
+      if (!data.success) throw new Error(data.error || 'Erro ao gravar competência.');
 
-      setFeedback({
-        type: 'success',
-        text: isEdit ? 'Competência atualizada!' : 'Nova competência adicionada!',
-      });
+      toast.success(isEdit ? 'Competência atualizada!' : 'Nova competência adicionada!');
       setIsCreating(false);
       setEditingId(null);
-      await loadSkills();
+      await loadSkills(true);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao gravar.';
-      setFeedback({ type: 'error', text: msg });
+      toast.error(err instanceof Error ? err.message : 'Erro ao gravar.');
+    } finally {
+      setSaving(false);
     }
   }
 
-  async function handleDelete(id: string, name: string) {
-    if (!confirm(`Tem a certeza de que deseja eliminar a competência "${name}"?`)) return;
+  async function handleDelete(id: string) {
+    const previous = skills;
+    setSkills((prev) => prev.filter((item) => item.id !== id));
+    setConfirmDeleteId(null);
 
     try {
-      const res = await fetch(`/api/admin/skills/${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setFeedback({ type: 'success', text: 'Competência eliminada com sucesso.' });
-        await loadSkills();
-      } else {
-        throw new Error(data.error || 'Erro ao eliminar.');
-      }
+      await safeFetchJson(`/api/admin/skills/${id}`, { method: 'DELETE' });
+      toast.success('Competência eliminada.');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao eliminar.';
-      setFeedback({ type: 'error', text: msg });
+      setSkills(previous);
+      toast.error(err instanceof Error ? err.message : 'Erro ao eliminar.');
     }
   }
 
-  async function handleMove(index: number, direction: 'up' | 'down') {
+  async function persistNewOrder(reordered: SkillItem[]) {
+    const previous = skills;
+    const normalized = reordered.map((item, i) => ({ ...item, order: i + 1 }));
+    setSkills(normalized);
+
+    try {
+      await safeFetchJson('/api/admin/skills', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderedIds: normalized.map((i) => i.id) }),
+      });
+      toast.success('Ordem das competências atualizada!');
+    } catch {
+      setSkills(previous);
+      toast.error('Erro ao guardar nova ordem.');
+    }
+  }
+
+  function handleMove(index: number, direction: 'up' | 'down') {
     if ((direction === 'up' && index === 0) || (direction === 'down' && index === skills.length - 1)) {
       return;
     }
-
     const targetIdx = direction === 'up' ? index - 1 : index + 1;
-    const current = skills[index];
-    const target = skills[targetIdx];
+    persistNewOrder(arrayMove(skills, index, targetIdx));
+  }
 
-    try {
-      await Promise.all([
-        fetch(`/api/admin/skills/${current.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...current, order: target.order }),
-        }),
-        fetch(`/api/admin/skills/${target.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...target, order: current.order }),
-        }),
-      ]);
-
-      await loadSkills();
-    } catch {
-      setFeedback({ type: 'error', text: 'Erro ao reordenar competências.' });
-    }
+  function handleDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIndex = skills.findIndex((s) => s.id === active.id);
+    const newIndex = skills.findIndex((s) => s.id === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
+    persistNewOrder(arrayMove(skills, oldIndex, newIndex));
   }
 
   return (
     <div className="space-y-8 max-w-5xl">
-      {/* Topo */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#f5f1ea]/10 pb-6">
         <div>
           <span className="text-[10px] font-display uppercase tracking-[0.2em] text-[#e8342a]">
-            CMS Editorial
+            CMS Editorial · CV
           </span>
           <h1 className="font-display text-3xl text-[#f5f1ea]">Software & Competências</h1>
           <p className="text-xs text-[#f5f1ea]/60">
-            Faça a gestão dos softwares, níveis de domínio e categorias técnicas exibidas no site.
+            Arraste os cartões para definir a prioridade exibida no Início e na página Sobre.
           </p>
         </div>
 
@@ -194,29 +341,10 @@ export default function AdminSkillsPage() {
         </button>
       </div>
 
-      {/* Feedback Alert */}
-      {feedback && (
-        <div
-          className={`p-4 border flex items-center gap-3 text-sm ${
-            feedback.type === 'success'
-              ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
-              : 'bg-red-950/40 border-red-500/50 text-red-200'
-          }`}
-        >
-          {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-5 h-5 flex-shrink-0 text-emerald-400" />
-          ) : (
-            <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-400" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
-
-      {/* Formulário de Criação / Edição */}
       {(isCreating || editingId) && (
         <form
           onSubmit={handleSave}
-          className="p-6 border border-[#e8342a]/40 bg-[#141416] space-y-4 animate-in fade-in"
+          className="p-6 border border-[#e8342a]/40 bg-[#141416] space-y-4"
         >
           <div className="flex items-center justify-between border-b border-[#f5f1ea]/10 pb-3">
             <h3 className="font-display text-sm uppercase tracking-wider text-[#e8342a]">
@@ -297,16 +425,16 @@ export default function AdminSkillsPage() {
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-2 px-5 py-2 bg-[#e8342a] text-white font-display text-xs uppercase tracking-wider hover:bg-white hover:text-black"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-5 py-2 bg-[#e8342a] text-white font-display text-xs uppercase tracking-wider hover:bg-white hover:text-black disabled:opacity-50"
             >
-              <Save className="w-3.5 h-3.5" />
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               <span>Guardar</span>
             </button>
           </div>
         </form>
       )}
 
-      {/* Grelha de Competências */}
       {loading ? (
         <div className="py-20 flex flex-col items-center justify-center gap-3 text-xs text-[#f5f1ea]/50">
           <Loader2 className="w-6 h-6 animate-spin text-[#e8342a]" />
@@ -318,66 +446,26 @@ export default function AdminSkillsPage() {
           <p className="text-sm text-[#f5f1ea]/60">Nenhuma competência registada.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {skills.map((s, idx) => (
-            <div
-              key={s.id}
-              className="p-5 border border-[#f5f1ea]/10 bg-[#141416] hover:border-[#f5f1ea]/30 transition-all flex flex-col justify-between space-y-4"
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono uppercase text-[#e8342a] tracking-wider">
-                    {s.category}
-                  </span>
-                  <span className="text-[10px] px-2 py-0.5 bg-[#f5f1ea]/5 text-[#f5f1ea]/70 border border-[#f5f1ea]/10">
-                    {s.level}
-                  </span>
-                </div>
-                <h4 className="font-display text-lg text-[#f5f1ea]">{s.name}</h4>
-              </div>
-
-              <div className="flex items-center justify-between pt-3 border-t border-[#f5f1ea]/10">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => handleMove(idx, 'up')}
-                    title="Mover para cima"
-                    className="p-1 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20"
-                  >
-                    <ArrowUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === skills.length - 1}
-                    onClick={() => handleMove(idx, 'down')}
-                    title="Mover para baixo"
-                    className="p-1 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20"
-                  >
-                    <ArrowDown className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => startEdit(s)}
-                    className="text-[11px] font-display uppercase tracking-wider text-[#f5f1ea]/70 hover:text-white"
-                  >
-                    Editar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(s.id, s.name)}
-                    className="text-[11px] font-display uppercase tracking-wider text-red-400 hover:text-red-300"
-                  >
-                    Eliminar
-                  </button>
-                </div>
-              </div>
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+          <SortableContext items={skills.map((s) => s.id)} strategy={rectSortingStrategy}>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {skills.map((s, idx) => (
+                <SortableSkillCard
+                  key={s.id}
+                  skill={s}
+                  idx={idx}
+                  total={skills.length}
+                  confirmDeleteId={confirmDeleteId}
+                  onMove={handleMove}
+                  onEdit={startEdit}
+                  onRequestDelete={setConfirmDeleteId}
+                  onConfirmDelete={handleDelete}
+                  onCancelDelete={() => setConfirmDeleteId(null)}
+                />
+              ))}
             </div>
-          ))}
-        </div>
+          </SortableContext>
+        </DndContext>
       )}
     </div>
   );

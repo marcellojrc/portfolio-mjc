@@ -17,22 +17,106 @@ import {
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-// Fallback dummy public key for local test environments when BLOB_WEBHOOK_PUBLIC_KEY is not in env
+// Chave pública dummy exigida apenas pelo construtor interno de handleUploadPresigned
+// quando BLOB_WEBHOOK_PUBLIC_KEY não está definida; nunca ativamos callback webhook com chave dummy.
 const DUMMY_WEBHOOK_PUBLIC_KEY =
   '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0000000000000000000000000000000000000000000=\n-----END PUBLIC KEY-----';
+
+async function logCompletedUpload(
+  blob: { url: string; pathname: string },
+  tokenPayload?: string | null,
+  fallbackUserId?: string
+): Promise<void> {
+  try {
+    let userId = fallbackUserId;
+    if (tokenPayload) {
+      try {
+        const parsed = JSON.parse(tokenPayload) as { userId?: string };
+        if (parsed.userId) userId = parsed.userId;
+      } catch {
+        // fallback
+      }
+    }
+
+    await prisma.activityLog.create({
+      data: {
+        userId,
+        action: 'ASSET_UPLOADED_DIRECT',
+        details: `Upload direto para Vercel Blob concluído: ${blob.pathname} (${blob.url})`,
+      },
+    });
+  } catch (logErr) {
+    console.warn('Aviso: Falha ao registar ActivityLog em onUploadCompleted:', logErr);
+  }
+}
 
 /**
  * Endpoint de Autorização e Emissão de Tokens/URLs Pré-assinadas para Direct Client Upload (Vercel Blob).
  *
- * Suporta:
- * 1. Arquitetura moderna OIDC da Vercel via handleUploadPresigned + issueSignedToken.
- * 2. Tokens read-write estáticos legados via handleUpload.
- * 3. Validação estrita de RBAC (ADMIN e EDITOR).
- * 4. Bloqueio absoluto de SVG e GIF.
- * 5. Limite estrito de 50 MB.
- * 6. Validação de projectId na base de dados.
+ * Corrige:
+ * 1. Webhook `blob.upload-completed` enviado pelos servidores da Vercel sem cookie de sessão (não bloqueia com 401).
+ * 2. Deteção inteligente OIDC (`BLOB_STORE_ID`) vs Client Token (`BLOB_READ_WRITE_TOKEN`) via `BLOB_PREFER_CLIENT_TOKEN`.
+ * 3. Omissão segura de callback webhook quando `BLOB_WEBHOOK_PUBLIC_KEY` real não existe.
  */
 export async function POST(request: Request): Promise<NextResponse> {
+  let rawBody: {
+    type?: string;
+    payload?: {
+      pathname?: string;
+      clientPayload?: string | null;
+      multipart?: boolean;
+      blob?: { url: string; pathname: string };
+      tokenPayload?: string | null;
+    };
+  };
+
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'Corpo JSON inválido.' }, { status: 400 });
+  }
+
+  // 1. Callback de conclusão enviado diretamente pelos servidores do Vercel Blob (sem cookie do browser)
+  if (rawBody.type === 'blob.upload-completed') {
+    try {
+      if (process.env.BLOB_WEBHOOK_PUBLIC_KEY) {
+        const jsonResponse = await handleUploadPresigned({
+          body: rawBody as HandleUploadPresignedBody,
+          request,
+          webhookPublicKey: process.env.BLOB_WEBHOOK_PUBLIC_KEY,
+          getSignedToken: async () => {
+            throw new Error('Operação getSignedToken não permitida no callback upload-completed.');
+          },
+          onUploadCompleted: async ({ blob, tokenPayload }) => {
+            await logCompletedUpload(blob, tokenPayload);
+          },
+        });
+        return NextResponse.json(jsonResponse);
+      }
+
+      if (process.env.BLOB_READ_WRITE_TOKEN) {
+        const jsonResponse = await handleUpload({
+          body: rawBody as HandleUploadBody,
+          request,
+          onBeforeGenerateToken: async () => {
+            throw new Error('Operação onBeforeGenerateToken não permitida no callback.');
+          },
+          onUploadCompleted: async ({ blob, tokenPayload }) => {
+            await logCompletedUpload(blob, tokenPayload);
+          },
+        });
+        return NextResponse.json(jsonResponse);
+      }
+
+      return NextResponse.json({ type: rawBody.type, response: 'ok' });
+    } catch (callbackErr) {
+      const msg =
+        callbackErr instanceof Error ? callbackErr.message : 'Assinatura de webhook inválida.';
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
+  }
+
+  // 2. Todos os pedidos de emissão de token/URL exigem sessão autenticada e RBAC (ADMIN ou EDITOR)
   const session = await getSession();
   if (!session) {
     return NextResponse.json(
@@ -45,13 +129,14 @@ export async function POST(request: Request): Promise<NextResponse> {
   if (authError) return authError;
 
   const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
-  const hasBlobConfig =
-    Boolean(process.env.BLOB_READ_WRITE_TOKEN) || Boolean(process.env.BLOB_STORE_ID);
+  const hasOidcStore = Boolean(process.env.BLOB_STORE_ID);
+  const hasRwToken = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+  const hasBlobConfig = hasOidcStore || hasRwToken;
 
-  // Regra de Produção: erro explícito se a infraestrutura Blob não estiver configurada
   if (isProduction && !hasBlobConfig) {
     return NextResponse.json(
       {
+        code: 'BLOB_NOT_CONFIGURED_PROD',
         error:
           'Armazenamento Vercel Blob não configurado em ambiente de produção. Verifique as credenciais do Blob Store.',
       },
@@ -59,11 +144,10 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  // Regra de Desenvolvimento Local: se não houver qualquer configuração de Blob,
-  // sinaliza para fallback de disco local
   if (!isProduction && !hasBlobConfig) {
     return NextResponse.json(
       {
+        code: 'BLOB_NOT_CONFIGURED_LOCAL',
         error: 'BLOB_NOT_CONFIGURED_LOCAL',
         message: 'Vercel Blob não configurado localmente. Utilizar armazenamento em disco local.',
       },
@@ -72,16 +156,6 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   try {
-    const rawBody = (await request.json()) as {
-      type: string;
-      payload?: {
-        pathname?: string;
-        clientPayload?: string | null;
-        multipart?: boolean;
-      };
-    };
-
-    // Helper comum de validação estrita do asset e autorização de projeto
     const validateAssetAndProject = async (
       pathname: string,
       clientPayload: string | null
@@ -131,14 +205,28 @@ export async function POST(request: Request): Promise<NextResponse> {
       return { projectId };
     };
 
-    // 1. FLUXO MODERNO VERCEL BLOB: URL Pré-assinada (OIDC / Vercel Signed URLs)
+    // 3. FLUXO MODERNO VERCEL BLOB: URL Pré-assinada (OIDC / Vercel Signed URLs)
     if (rawBody.type === 'blob.generate-presigned-url') {
-      const webhookKey = process.env.BLOB_WEBHOOK_PUBLIC_KEY || DUMMY_WEBHOOK_PUBLIC_KEY;
+      // Se não há BLOB_STORE_ID (OIDC), mas existe BLOB_READ_WRITE_TOKEN, instruir o cliente a usar upload() com Client Token
+      if (!hasOidcStore && hasRwToken) {
+        return NextResponse.json(
+          {
+            code: 'BLOB_PREFER_CLIENT_TOKEN',
+            error:
+              'Este ambiente está configurado com BLOB_READ_WRITE_TOKEN. A alternar para Client Token.',
+          },
+          { status: 409 }
+        );
+      }
+
+      const realWebhookKey = process.env.BLOB_WEBHOOK_PUBLIC_KEY;
+      const hasRealWebhookKey =
+        Boolean(realWebhookKey) && realWebhookKey !== DUMMY_WEBHOOK_PUBLIC_KEY;
 
       const jsonResponse = await handleUploadPresigned({
         body: rawBody as HandleUploadPresignedBody,
         request,
-        webhookPublicKey: webhookKey,
+        webhookPublicKey: realWebhookKey || DUMMY_WEBHOOK_PUBLIC_KEY,
         getSignedToken: async (pathname: string, clientPayload: string | null) => {
           const { projectId } = await validateAssetAndProject(pathname, clientPayload);
 
@@ -146,7 +234,7 @@ export async function POST(request: Request): Promise<NextResponse> {
             pathname,
             operations: ['put'],
             allowedContentTypes: [...ALLOWED_IMAGE_MIME_TYPES],
-            maximumSizeInBytes: MAX_IMAGE_SIZE_BYTES, // 50MB
+            maximumSizeInBytes: MAX_IMAGE_SIZE_BYTES,
             validUntil: Date.now() + 60 * 60 * 1000,
           });
 
@@ -167,46 +255,33 @@ export async function POST(request: Request): Promise<NextResponse> {
             },
           };
         },
-        onUploadCompleted: async ({ blob, tokenPayload }) => {
-          try {
-            console.log(`[Vercel Blob Direct Upload] Asset carregado com sucesso: ${blob.url}`);
-            let userId = session.userId;
-            if (tokenPayload) {
-              try {
-                const parsed = JSON.parse(tokenPayload);
-                if (parsed.userId) userId = parsed.userId;
-              } catch {
-                // fallback
-              }
-            }
-
-            await prisma.activityLog.create({
-              data: {
-                userId,
-                action: 'ASSET_UPLOADED_DIRECT',
-                details: `Upload direto para Vercel Blob concluído: ${blob.pathname} (${blob.url})`,
+        ...(hasRealWebhookKey
+          ? {
+              onUploadCompleted: async ({ blob, tokenPayload }) => {
+                await logCompletedUpload(blob, tokenPayload, session.userId);
               },
-            });
-          } catch (logErr) {
-            console.warn('Aviso: Falha ao registar ActivityLog no callback onUploadCompleted:', logErr);
-          }
-        },
+            }
+          : {}),
       });
 
       return NextResponse.json(jsonResponse);
     }
 
-    // 2. FLUXO LEGADO: Client Token HMAC a partir de BLOB_READ_WRITE_TOKEN
+    // 4. FLUXO CLIENT TOKEN: HMAC a partir de BLOB_READ_WRITE_TOKEN
     if (rawBody.type === 'blob.generate-client-token') {
-      if (!process.env.BLOB_READ_WRITE_TOKEN) {
+      if (!hasRwToken) {
         return NextResponse.json(
           {
+            code: 'BLOB_PREFER_PRESIGNED',
             error:
               'A infraestrutura Vercel Blob deste projeto utiliza Vercel Signed URLs (OIDC). O cliente deve utilizar uploadPresigned.',
           },
           { status: 400 }
         );
       }
+
+      const isLocalRequest =
+        request.url.includes('localhost') || request.url.includes('127.0.0.1');
 
       const jsonResponse = await handleUpload({
         body: rawBody as HandleUploadBody,
@@ -216,7 +291,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
           return {
             allowedContentTypes: [...ALLOWED_IMAGE_MIME_TYPES],
-            maximumSizeInBytes: MAX_IMAGE_SIZE_BYTES, // 50MB
+            maximumSizeInBytes: MAX_IMAGE_SIZE_BYTES,
             addRandomSuffix: true,
             tokenPayload: JSON.stringify({
               userId: session.userId,
@@ -225,67 +300,38 @@ export async function POST(request: Request): Promise<NextResponse> {
             }),
           };
         },
-        onUploadCompleted: async ({ blob, tokenPayload }) => {
-          try {
-            console.log(`[Vercel Blob Direct Upload] Asset carregado com sucesso: ${blob.url}`);
-            let userId = session.userId;
-            if (tokenPayload) {
-              try {
-                const parsed = JSON.parse(tokenPayload);
-                if (parsed.userId) userId = parsed.userId;
-              } catch {
-                // fallback
-              }
-            }
-
-            await prisma.activityLog.create({
-              data: {
-                userId,
-                action: 'ASSET_UPLOADED_DIRECT',
-                details: `Upload direto para Vercel Blob concluído: ${blob.pathname} (${blob.url})`,
+        ...(!isLocalRequest
+          ? {
+              onUploadCompleted: async ({ blob, tokenPayload }) => {
+                await logCompletedUpload(blob, tokenPayload, session.userId);
               },
-            });
-          } catch (logErr) {
-            console.warn('Aviso: Falha ao registar ActivityLog no callback onUploadCompleted:', logErr);
-          }
-        },
+            }
+          : {}),
       });
 
       return NextResponse.json(jsonResponse);
-    }
-
-    // 3. Callback de conclusão de upload
-    if (rawBody.type === 'blob.upload-completed') {
-      if (process.env.BLOB_WEBHOOK_PUBLIC_KEY) {
-        const jsonResponse = await handleUploadPresigned({
-          body: rawBody as HandleUploadPresignedBody,
-          request,
-          webhookPublicKey: process.env.BLOB_WEBHOOK_PUBLIC_KEY,
-          getSignedToken: async () => {
-            throw new Error('Operação getSignedToken não permitida no callback upload-completed.');
-          },
-        });
-        return NextResponse.json(jsonResponse);
-      }
-
-      if (process.env.BLOB_READ_WRITE_TOKEN) {
-        const jsonResponse = await handleUpload({
-          body: rawBody as HandleUploadBody,
-          request,
-          onBeforeGenerateToken: async () => {
-            throw new Error('Operação onBeforeGenerateToken não permitida no callback.');
-          },
-        });
-        return NextResponse.json(jsonResponse);
-      }
-
-      return NextResponse.json({ type: rawBody.type, response: 'ok' });
     }
 
     return NextResponse.json({ error: 'Tipo de evento não suportado.' }, { status: 400 });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro ao processar token de upload.';
     console.error('Erro no endpoint de token de upload:', message);
+
+    // Se issueSignedToken falhar por ausência de OIDC ativo mas houver BLOB_READ_WRITE_TOKEN, permitir fallback para Client Token
+    if (
+      hasRwToken &&
+      (message.toLowerCase().includes('oidc') ||
+        message.toLowerCase().includes('credentials') ||
+        message.toLowerCase().includes('unauthorized'))
+    ) {
+      return NextResponse.json(
+        {
+          code: 'BLOB_PREFER_CLIENT_TOKEN',
+          error: message,
+        },
+        { status: 409 }
+      );
+    }
 
     const status = message.includes('não foi encontrado') ? 404 : 400;
     return NextResponse.json({ error: message }, { status });

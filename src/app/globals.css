@@ -26,18 +26,38 @@ html {
   color: var(--cream);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
 }
 
 body {
   background-color: var(--bg);
   color: var(--cream);
-  overflow-x: hidden;
+  overflow-x: clip;
   min-height: 100vh;
+}
+
+/* Escala proporcional dedicada para ecrãs Ultra-Wide / Smart TV / 4K */
+@media (min-width: 2200px) {
+  html {
+    font-size: 18px;
+  }
+}
+
+@media (min-width: 3200px) {
+  html {
+    font-size: 20px;
+  }
 }
 
 ::selection {
   background-color: var(--red);
   color: #ffffff;
+}
+
+/* Foco acessível de alto contraste para navegação por teclado e comando de TV */
+:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 3px;
 }
 
 /* Texture Film Grain */
@@ -51,14 +71,22 @@ body {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
-/* Architectural Grid Wrapper */
+/* Architectural Grid Wrapper (Telemóvel -> Tablet -> PC -> TV/4K) */
 .arch-container {
   width: 100%;
   max-width: 1540px;
   margin-left: auto;
   margin-right: auto;
-  padding-left: clamp(20px, 5vw, 64px);
-  padding-right: clamp(20px, 5vw, 64px);
+  padding-left: clamp(18px, 4.5vw, 64px);
+  padding-right: clamp(18px, 4.5vw, 64px);
+}
+
+@media (min-width: 2200px) {
+  .arch-container {
+    max-width: 1960px;
+    padding-left: clamp(48px, 5vw, 112px);
+    padding-right: clamp(48px, 5vw, 112px);
+  }
 }
 
 /* Typography styles */

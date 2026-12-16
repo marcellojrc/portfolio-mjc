@@ -1,6 +1,16 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession, requireRoles } from '@/lib/auth';
+import { safeDeleteAssetFromStorage } from '@/lib/storage';
+import { revalidatePortfolioPaths } from '@/lib/revalidate';
+
+const IMAGE_SETTING_KEYS = new Set([
+  'about_portrait',
+  'hero_bg_image',
+  'activity_1_img',
+  'activity_2_img',
+  'activity_3_img',
+]);
 
 export async function GET() {
   const session = await getSession();
@@ -36,6 +46,10 @@ export async function PUT(request: Request) {
       );
     }
 
+    const previousImageSettings = await prisma.siteSettings.findMany({
+      where: { key: { in: Array.from(IMAGE_SETTING_KEYS) } },
+    });
+
     await prisma.$transaction(async (tx) => {
       for (const [key, value] of Object.entries(settings)) {
         await tx.siteSettings.upsert({
@@ -46,13 +60,25 @@ export async function PUT(request: Request) {
       }
     });
 
+    // Limpeza segura de imagens antigas substituídas nas definições do perfil/sobre
+    for (const prev of previousImageSettings) {
+      const nextVal = settings[prev.key];
+      if (nextVal !== undefined && prev.value && prev.value !== nextVal) {
+        safeDeleteAssetFromStorage(prev.value).catch((err) => {
+          console.warn('Aviso: Limpeza de imagem antiga em SiteSettings:', prev.value, err);
+        });
+      }
+    }
+
     await prisma.activityLog.create({
       data: {
         userId: session!.userId,
         action: 'SETTINGS_UPDATED',
-        details: `Configurações globais do site atualizadas por ${session!.email}.`,
+        details: `Configurações e perfil do site atualizados por ${session!.email}.`,
       },
     });
+
+    revalidatePortfolioPaths();
 
     return NextResponse.json({ success: true });
   } catch (error) {

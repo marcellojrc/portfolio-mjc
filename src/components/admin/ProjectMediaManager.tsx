@@ -1,7 +1,24 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
+import {
+  DndContext,
+  closestCenter,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
   Upload,
   Camera,
@@ -15,8 +32,14 @@ import {
   X,
   AlertCircle,
   RefreshCw,
+  GripVertical,
 } from 'lucide-react';
-import { uploadAssetDirectly, safeFetchJson } from '@/lib/api-client';
+import { toast } from 'sonner';
+import {
+  uploadAssetDirectly,
+  uploadMultipleAssets,
+  safeFetchJson,
+} from '@/lib/api-client';
 import { validateFileBeforeUpload, MAX_IMAGE_SIZE_LABEL } from '@/lib/image-validation';
 
 export interface ProjectMediaItem {
@@ -36,6 +59,15 @@ interface ProjectMediaManagerProps {
   onMediaChange: (media: ProjectMediaItem[]) => void;
 }
 
+interface PendingUploadItem {
+  id: string;
+  name: string;
+  previewUrl: string;
+  progress: number;
+  status: 'uploading' | 'done' | 'error';
+  error?: string;
+}
+
 const MEDIA_TYPES = [
   { value: 'RENDER', label: 'Renderização 3D' },
   { value: 'PHOTO', label: 'Fotografia de Obra' },
@@ -44,6 +76,255 @@ const MEDIA_TYPES = [
   { value: 'ELEVATION', label: 'Alçado / Fachada' },
   { value: 'IMAGE', label: 'Imagem Geral' },
 ];
+
+function getItemSortId(item: ProjectMediaItem, index: number): string {
+  return item.id ? `id:${item.id}` : `url:${item.url}:${index}`;
+}
+
+interface SortableMediaRowProps {
+  sortId: string;
+  item: ProjectMediaItem;
+  index: number;
+  total: number;
+  isCover: boolean;
+  uploading: boolean;
+  isReplacingThis: boolean;
+  isConfirmingDelete: boolean;
+  onSetCover: () => void;
+  onStartReplace: () => void;
+  onUpdateField: (field: keyof ProjectMediaItem, value: unknown) => void;
+  onMove: (direction: 'up' | 'down') => void;
+  onRequestDelete: () => void;
+  onConfirmDelete: () => void;
+  onCancelDelete: () => void;
+}
+
+function SortableMediaRow({
+  sortId,
+  item,
+  index,
+  total,
+  isCover,
+  uploading,
+  isReplacingThis,
+  isConfirmingDelete,
+  onSetCover,
+  onStartReplace,
+  onUpdateField,
+  onMove,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: SortableMediaRowProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: sortId });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    zIndex: isDragging ? 30 : undefined,
+    opacity: isDragging ? 0.85 : 1,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`p-4 border transition-colors bg-[#0c0c0d] grid grid-cols-1 md:grid-cols-12 gap-4 items-start ${
+        isDragging
+          ? 'border-[#e8342a] shadow-2xl ring-2 ring-[#e8342a]'
+          : isCover
+            ? 'border-[#e8342a] ring-1 ring-[#e8342a]/50'
+            : 'border-[#f5f1ea]/10 hover:border-[#f5f1ea]/25'
+      }`}
+    >
+      {/* Thumbnail e Pega de Arrastar */}
+      <div className="md:col-span-3 space-y-2">
+        <div className="flex items-center justify-between text-[10px] font-mono text-[#f5f1ea]/50 pb-1">
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            className="inline-flex items-center gap-1 text-[#f5f1ea]/60 hover:text-[#e8342a] cursor-grab active:cursor-grabbing touch-none py-0.5 px-1 -ml-1"
+            title="Arraste para reordenar"
+            aria-label={`Arrastar imagem ${index + 1} para reordenar`}
+          >
+            <GripVertical className="w-4 h-4" />
+            <span>#{String(index + 1).padStart(2, '0')} · Arrastar</span>
+          </button>
+          {isCover && (
+            <span className="text-[#e8342a] font-display uppercase tracking-wider">
+              ★ Capa
+            </span>
+          )}
+        </div>
+
+        <div className="relative aspect-[16/10] bg-black overflow-hidden border border-[#f5f1ea]/10">
+          <Image
+            src={item.url}
+            alt={item.alt || 'Mídia do projeto'}
+            fill
+            sizes="(max-width: 768px) 100vw, 220px"
+            className="object-cover"
+          />
+          {isCover && (
+            <div className="absolute top-2 left-2 bg-[#e8342a] text-white px-2 py-0.5 text-[9px] font-display uppercase tracking-widest flex items-center gap-1 shadow-md">
+              <Star className="w-3 h-3 fill-current" />
+              <span>Capa</span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={onSetCover}
+            className={`w-full py-1.5 px-2 text-[11px] font-display uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
+              isCover
+                ? 'bg-[#e8342a] text-white'
+                : 'border border-[#f5f1ea]/20 text-[#f5f1ea]/80 hover:border-[#e8342a] hover:text-[#e8342a]'
+            }`}
+          >
+            <Star className={`w-3 h-3 ${isCover ? 'fill-current' : ''}`} />
+            <span>{isCover ? 'Imagem de Capa' : 'Definir como Capa'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={onStartReplace}
+            className="w-full py-1.5 px-2 text-[11px] font-display uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors border border-[#f5f1ea]/20 text-[#f5f1ea]/80 hover:border-white hover:text-white disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${isReplacingThis && uploading ? 'animate-spin text-[#e8342a]' : ''}`}
+            />
+            <span>{isReplacingThis && uploading ? 'A substituir...' : 'Substituir'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Campos de Edição */}
+      <div className="md:col-span-8 space-y-3 md:pt-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="text-[10px] font-display uppercase tracking-widest text-[#f5f1ea]/60">
+              Tipologia Arquitetónica
+            </label>
+            <select
+              value={item.type}
+              onChange={(e) =>
+                onUpdateField('type', e.target.value as ProjectMediaItem['type'])
+              }
+              className="w-full px-3 py-2 bg-[#141416] border border-[#f5f1ea]/15 text-xs text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
+            >
+              {MEDIA_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] font-display uppercase tracking-widest text-[#f5f1ea]/60">
+              Texto Alternativo (ALT)
+            </label>
+            <input
+              type="text"
+              value={item.alt}
+              onChange={(e) => onUpdateField('alt', e.target.value)}
+              placeholder="Ex: Perspetiva frontal da fachada poente"
+              className="w-full px-3 py-2 bg-[#141416] border border-[#f5f1ea]/15 text-xs text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-[10px] font-display uppercase tracking-widest text-[#f5f1ea]/60">
+            Legenda Editorial (visível no Case Study)
+          </label>
+          <input
+            type="text"
+            value={item.caption || ''}
+            onChange={(e) => onUpdateField('caption', e.target.value)}
+            placeholder="Ex: Pormenor dos elementos vazados de ventilação natural."
+            className="w-full px-3 py-2 bg-[#141416] border border-[#f5f1ea]/15 text-xs text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
+          />
+        </div>
+
+        <div className="text-[10px] font-mono text-[#f5f1ea]/35 truncate">
+          {item.url}
+        </div>
+      </div>
+
+      {/* Setas Acessíveis & Eliminação */}
+      <div className="md:col-span-1 flex md:flex-col items-center justify-between md:justify-start gap-2 pt-2 md:pt-5 border-t md:border-t-0 border-[#f5f1ea]/10">
+        <button
+          type="button"
+          disabled={index === 0}
+          onClick={() => onMove('up')}
+          title="Mover para cima"
+          aria-label="Mover para cima"
+          className="p-2 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20 transition-colors"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          disabled={index === total - 1}
+          onClick={() => onMove('down')}
+          title="Mover para baixo"
+          aria-label="Mover para baixo"
+          className="p-2 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20 transition-colors"
+        >
+          <ArrowDown className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onRequestDelete}
+          title="Remover imagem da galeria"
+          aria-label="Remover imagem da galeria"
+          className="p-2 text-red-400 hover:text-red-300 hover:bg-red-950/30 transition-colors md:mt-3"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
+
+      {isConfirmingDelete && (
+        <div className="md:col-span-12 p-3 bg-red-950/60 border border-red-500/40 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-red-200">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400" />
+            <span>Remover esta imagem da galeria do projeto?</span>
+          </div>
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+            <button
+              type="button"
+              onClick={onConfirmDelete}
+              className="px-3 py-1.5 bg-red-600 text-white font-display text-[10px] uppercase tracking-wider hover:bg-red-500 transition-colors"
+            >
+              Sim, Remover
+            </button>
+            <button
+              type="button"
+              onClick={onCancelDelete}
+              className="px-3 py-1.5 border border-[#f5f1ea]/20 text-[#f5f1ea] font-display text-[10px] uppercase tracking-wider hover:bg-white hover:text-black transition-colors"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ProjectMediaManager({
   media,
@@ -54,119 +335,167 @@ export function ProjectMediaManager({
 }: ProjectMediaManagerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
 
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
-  const [uploadProgressPercentage, setUploadProgressPercentage] = useState<number | null>(null);
+  const [pendingUploads, setPendingUploads] = useState<PendingUploadItem[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [lastFailedFile, setLastFailedFile] = useState<{
-    file: File;
-    action: 'upload' | 'replace';
-    index?: number;
-  } | null>(null);
+  const [lastFailedFiles, setLastFailedFiles] = useState<File[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Biblioteca Modal
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [libraryMedia, setLibraryMedia] = useState<{ id: string; url: string; alt: string }[]>([]);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
 
-  // Estados de Substituição e Eliminação Segura
   const [replacingIndex, setReplacingIndex] = useState<number | null>(null);
   const [confirmDeleteIndex, setConfirmDeleteIndex] = useState<number | null>(null);
-  const replaceInputRef = useRef<HTMLInputElement>(null);
 
-  // Processar ficheiro enviado (Novo item via Direct Client Upload)
-  async function handleUploadFile(file: File) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 6 },
+    }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    })
+  );
+
+  useEffect(() => {
+    return () => {
+      for (const p of pendingUploads) {
+        URL.revokeObjectURL(p.previewUrl);
+      }
+    };
+  }, [pendingUploads]);
+
+  async function handleUploadFiles(rawFiles: File[]) {
+    if (rawFiles.length === 0) return;
+
     setError(null);
-    setLastFailedFile(null);
+    setLastFailedFiles([]);
 
-    // Validação preventiva no cliente antes de transmitir bytes pela rede
-    const clientValidation = validateFileBeforeUpload(file);
-    if (!clientValidation.valid) {
-      setError(clientValidation.error || 'Ficheiro inválido.');
+    const validFiles: File[] = [];
+    const invalidMessages: string[] = [];
+
+    for (const file of rawFiles) {
+      const check = validateFileBeforeUpload(file);
+      if (check.valid) {
+        validFiles.push(file);
+      } else {
+        invalidMessages.push(`${file.name}: ${check.error || 'Ficheiro inválido.'}`);
+      }
+    }
+
+    if (invalidMessages.length > 0) {
+      setError(invalidMessages[0]);
+      toast.error(invalidMessages[0]);
+    }
+
+    if (validFiles.length === 0) {
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (cameraInputRef.current) cameraInputRef.current.value = '';
       return;
     }
 
+    const queueItems: PendingUploadItem[] = validFiles.map((f, idx) => ({
+      id: `${Date.now()}-${idx}-${f.name}`,
+      name: f.name,
+      previewUrl: URL.createObjectURL(f),
+      progress: 5,
+      status: 'uploading',
+    }));
+
+    setPendingUploads(queueItems);
     setUploading(true);
-    setUploadProgressPercentage(0);
-    setUploadProgress(`A preparar envio de ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)...`);
 
     try {
-      const result = await uploadAssetDirectly(file, {
+      const batchResults = await uploadMultipleAssets(validFiles, {
         projectId,
-        onProgress: (pct) => {
-          setUploadProgressPercentage(pct);
-          setUploadProgress(`A carregar para Vercel Blob: ${pct}%`);
+        concurrency: 3,
+        onFileProgress: (idx, pct) => {
+          setPendingUploads((prev) =>
+            prev.map((item, i) => (i === idx ? { ...item, progress: pct } : item))
+          );
+        },
+        onFileComplete: (idx, outcome) => {
+          setPendingUploads((prev) =>
+            prev.map((item, i) =>
+              i === idx
+                ? {
+                    ...item,
+                    progress: 100,
+                    status: outcome.success ? 'done' : 'error',
+                    error: outcome.error,
+                  }
+                : item
+            )
+          );
         },
       });
 
-      // Adicionar nova imagem à lista de mídias com o URL definitivo do Blob
-      const newItem: ProjectMediaItem = {
-        url: result.url,
-        type: 'RENDER',
-        alt: file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '),
-        caption: '',
-        order: media.length + 1,
-      };
+      const succeeded = batchResults.filter((r) => r.success && r.result);
+      const failed = batchResults.filter((r) => !r.success);
 
-      const updated = [...media, newItem];
-      onMediaChange(updated);
+      if (succeeded.length > 0) {
+        const newMediaItems: ProjectMediaItem[] = succeeded.map((s, idx) => ({
+          url: s.result!.url,
+          type: 'RENDER',
+          alt: s.file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '),
+          caption: '',
+          order: media.length + idx + 1,
+        }));
 
-      // Se não houver capa ainda, definir como capa
-      if (!coverImage || coverImage === '') {
-        onCoverImageChange(result.url);
+        const updatedGallery = [...media, ...newMediaItems];
+        onMediaChange(updatedGallery);
+
+        if (!coverImage || coverImage.trim() === '') {
+          onCoverImageChange(newMediaItems[0].url);
+        }
+
+        toast.success(
+          succeeded.length === 1
+            ? 'Imagem carregada com sucesso!'
+            : `${succeeded.length} imagens carregadas com sucesso!`
+        );
       }
 
-      setUploadProgress('Imagem carregada com sucesso via Direct Client Upload!');
-      setTimeout(() => {
-        setUploadProgress(null);
-        setUploadProgressPercentage(null);
-      }, 3000);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao carregar ficheiro.';
-      setError(msg);
-      setLastFailedFile({ file, action: 'upload' });
+      if (failed.length > 0) {
+        const firstErr = failed[0].error || 'Falha ao enviar ficheiro.';
+        setError(firstErr);
+        setLastFailedFiles(failed.map((f) => f.file));
+        toast.error(firstErr);
+      }
     } finally {
       setUploading(false);
+      setTimeout(() => {
+        setPendingUploads((prev) => {
+          for (const p of prev) URL.revokeObjectURL(p.previewUrl);
+          return [];
+        });
+      }, 1200);
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (cameraInputRef.current) cameraInputRef.current.value = '';
     }
   }
 
-  // Processar Substituição Transacional (OLD -> NEW com sincronização de capa)
   async function handleReplaceFile(file: File, indexToReplace: number) {
     if (indexToReplace < 0 || indexToReplace >= media.length) return;
     const oldItem = media[indexToReplace];
 
     setError(null);
-    setLastFailedFile(null);
-
-    // Validação preventiva no cliente antes de transmitir bytes pela rede
     const clientValidation = validateFileBeforeUpload(file);
     if (!clientValidation.valid) {
-      setError(clientValidation.error || 'Ficheiro inválido.');
+      const msg = clientValidation.error || 'Ficheiro inválido.';
+      setError(msg);
+      toast.error(msg);
       if (replaceInputRef.current) replaceInputRef.current.value = '';
       setReplacingIndex(null);
       return;
     }
 
     setUploading(true);
-    setUploadProgressPercentage(0);
-    setUploadProgress(`A substituir imagem por ${file.name}...`);
-
     try {
-      const result = await uploadAssetDirectly(file, {
-        projectId,
-        onProgress: (pct) => {
-          setUploadProgressPercentage(pct);
-          setUploadProgress(`A carregar nova imagem: ${pct}%`);
-        },
-      });
+      const result = await uploadAssetDirectly(file, { projectId });
 
-      // 1. Atualizar o item da galeria com o novo URL do Blob, preservando metadados (tipo, legenda, alt, ordem)
       const updated = [...media];
       updated[indexToReplace] = {
         ...oldItem,
@@ -174,20 +503,15 @@ export function ProjectMediaManager({
       };
       onMediaChange(updated);
 
-      // 2. Se a imagem antiga era a capa do projeto, atualizar a capa atomicamente para o novo URL
       if (coverImage === oldItem.url) {
         onCoverImageChange(result.url);
       }
 
-      setUploadProgress('Imagem substituída com sucesso via Direct Client Upload!');
-      setTimeout(() => {
-        setUploadProgress(null);
-        setUploadProgressPercentage(null);
-      }, 3000);
+      toast.success('Imagem substituída mantendo legenda e posição!');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao substituir imagem.';
       setError(msg);
-      setLastFailedFile({ file, action: 'replace', index: indexToReplace });
+      toast.error(msg);
     } finally {
       setUploading(false);
       setReplacingIndex(null);
@@ -195,14 +519,9 @@ export function ProjectMediaManager({
     }
   }
 
-  function retryLastUpload() {
-    if (!lastFailedFile) return;
-    const { file, action, index } = lastFailedFile;
-    if (action === 'upload') {
-      handleUploadFile(file);
-    } else if (action === 'replace' && index !== undefined) {
-      handleReplaceFile(file, index);
-    }
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) handleUploadFiles(files);
   }
 
   function handleReplaceFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -212,19 +531,13 @@ export function ProjectMediaManager({
     }
   }
 
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (file) handleUploadFile(file);
-  }
-
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setIsDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) handleUploadFile(file);
+    const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (files.length > 0) handleUploadFiles(files);
   }
 
-  // Abrir biblioteca para reutilizar imagens
   async function openLibrary() {
     setIsLibraryOpen(true);
     if (libraryMedia.length === 0) {
@@ -243,7 +556,9 @@ export function ProjectMediaManager({
         }
       } catch (err: unknown) {
         const msg =
-          err instanceof Error ? err.message : 'Não foi possível carregar a biblioteca de imagens.';
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar a biblioteca de imagens.';
         setError(msg);
       } finally {
         setLoadingLibrary(false);
@@ -252,9 +567,8 @@ export function ProjectMediaManager({
   }
 
   function addFromLibrary(url: string, alt: string) {
-    // Verificar se já existe na galeria
     if (media.some((m) => m.url === url)) {
-      setError('Esta imagem já está incluída na galeria do projeto.');
+      toast.info('Esta imagem já faz parte da galeria deste projeto.');
       setIsLibraryOpen(false);
       return;
     }
@@ -274,6 +588,7 @@ export function ProjectMediaManager({
       onCoverImageChange(url);
     }
 
+    toast.success('Imagem adicionada a partir da biblioteca.');
     setIsLibraryOpen(false);
   }
 
@@ -286,20 +601,16 @@ export function ProjectMediaManager({
   function confirmRemoveItem(index: number) {
     const itemToRemove = media[index];
     const updated = media.filter((_, i) => i !== index);
-
-    // Reordenar
     const reordered = updated.map((item, idx) => ({ ...item, order: idx + 1 }));
     onMediaChange(reordered);
 
-    // Se removeu a imagem de capa, reatribuir para a primeira restante
     if (coverImage === itemToRemove.url) {
       const nextCover = reordered.length > 0 ? reordered[0].url : '';
       onCoverImageChange(nextCover);
     }
 
     setConfirmDeleteIndex(null);
-    setUploadProgress('Imagem removida da galeria.');
-    setTimeout(() => setUploadProgress(null), 3000);
+    toast.success('Imagem removida da galeria.');
   }
 
   function moveItem(index: number, direction: 'up' | 'down') {
@@ -311,17 +622,34 @@ export function ProjectMediaManager({
     }
 
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    const updated = [...media];
-    const [moved] = updated.splice(index, 1);
-    updated.splice(targetIndex, 0, moved);
-
-    const reordered = updated.map((item, idx) => ({ ...item, order: idx + 1 }));
+    const reordered = arrayMove(media, index, targetIndex).map((item, idx) => ({
+      ...item,
+      order: idx + 1,
+    }));
     onMediaChange(reordered);
   }
 
+  function handleDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+
+    const sortIds = media.map((m, idx) => getItemSortId(m, idx));
+    const oldIndex = sortIds.indexOf(String(active.id));
+    const newIndex = sortIds.indexOf(String(over.id));
+    if (oldIndex === -1 || newIndex === -1) return;
+
+    const reordered = arrayMove(media, oldIndex, newIndex).map((item, idx) => ({
+      ...item,
+      order: idx + 1,
+    }));
+    onMediaChange(reordered);
+  }
+
+  const sortIds = media.map((m, idx) => getItemSortId(m, idx));
+
   return (
     <div className="space-y-6">
-      {/* 1. ZONA DE UPLOAD INTERACTIVA */}
+      {/* 1. ZONA DE MULTI-UPLOAD & DRAG-AND-DROP */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -341,22 +669,22 @@ export function ProjectMediaManager({
 
         <div className="space-y-1">
           <h4 className="font-display text-sm uppercase tracking-wider text-[#f5f1ea]">
-            Adicionar Imagem ou Desenho ao Projeto
+            Carregamento Rápido (1 ou Várias Imagens em Simultâneo)
           </h4>
-          <p className="text-xs text-[#f5f1ea]/60 max-w-md mx-auto">
-            Arraste e largue uma imagem aqui, carregue do seu computador ou utilize a câmara do
-            telemóvel. Formatos: JPG, PNG, WebP ou AVIF (máx. {MAX_IMAGE_SIZE_LABEL}).
+          <p className="text-xs text-[#f5f1ea]/60 max-w-lg mx-auto">
+            Arraste vários renders, plantas e fotografias de uma só vez ou selecione do seu
+            computador/telemóvel. Formatos: JPG, PNG, WebP ou AVIF (máx. {MAX_IMAGE_SIZE_LABEL}{' '}
+            por imagem).
           </p>
         </div>
 
-        {/* Inputs de ficheiro ocultos */}
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept="image/jpeg,image/png,image/webp,image/avif"
           onChange={handleFileChange}
           className="hidden"
-          id="file-upload-dialog"
         />
         <input
           ref={cameraInputRef}
@@ -365,7 +693,6 @@ export function ProjectMediaManager({
           capture="environment"
           onChange={handleFileChange}
           className="hidden"
-          id="camera-upload-dialog"
         />
         <input
           ref={replaceInputRef}
@@ -373,10 +700,8 @@ export function ProjectMediaManager({
           accept="image/jpeg,image/png,image/webp,image/avif"
           onChange={handleReplaceFileChange}
           className="hidden"
-          id="replace-upload-dialog"
         />
 
-        {/* Botões de Ação */}
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
           <button
             type="button"
@@ -385,7 +710,7 @@ export function ProjectMediaManager({
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#e8342a] text-white font-display text-xs uppercase tracking-wider hover:bg-white hover:text-black transition-colors disabled:opacity-50"
           >
             <Upload className="w-4 h-4" />
-            <span>Carregar Imagem</span>
+            <span>Selecionar Imagens</span>
           </button>
 
           <button
@@ -395,7 +720,7 @@ export function ProjectMediaManager({
             className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#f5f1ea]/20 text-[#f5f1ea] font-display text-xs uppercase tracking-wider hover:border-[#e8342a] hover:text-[#e8342a] transition-colors disabled:opacity-50"
           >
             <Camera className="w-4 h-4" />
-            <span>Tirar com Câmara</span>
+            <span>Câmara</span>
           </button>
 
           <button
@@ -405,70 +730,86 @@ export function ProjectMediaManager({
             className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#f5f1ea]/20 text-[#f5f1ea] font-display text-xs uppercase tracking-wider hover:border-white hover:text-white transition-colors disabled:opacity-50"
           >
             <ImageIcon className="w-4 h-4" />
-            <span>Escolher da Biblioteca</span>
+            <span>Biblioteca</span>
           </button>
         </div>
 
-        {/* Estado de Upload com Barra de Progresso em Tempo Real */}
-        {uploading && (
-          <div className="pt-2 max-w-md mx-auto space-y-2">
-            <div className="flex items-center justify-between text-xs text-[#e8342a] font-mono">
-              <span className="flex items-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{uploadProgress || 'A processar upload direto...'}</span>
-              </span>
-              {uploadProgressPercentage !== null && (
-                <span className="font-bold">{uploadProgressPercentage}%</span>
-              )}
-            </div>
-            {uploadProgressPercentage !== null && (
-              <div className="w-full bg-[#f5f1ea]/10 h-1.5 overflow-hidden">
-                <div
-                  className="bg-[#e8342a] h-full transition-all duration-150"
-                  style={{ width: `${uploadProgressPercentage}%` }}
-                />
+        {/* Fila Visual de Pré-visualização Instantânea durante Multi-Upload */}
+        {pendingUploads.length > 0 && (
+          <div className="pt-4 max-w-2xl mx-auto grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+            {pendingUploads.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center gap-3 p-2.5 border border-[#f5f1ea]/15 bg-[#141416]"
+              >
+                <div className="w-12 h-9 bg-black overflow-hidden flex-shrink-0 border border-[#f5f1ea]/10">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={p.previewUrl}
+                    alt={p.name}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0 flex-grow space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="truncate text-[#f5f1ea]/85 font-medium">{p.name}</span>
+                    <span className="font-mono text-[#e8342a] ml-2">
+                      {p.status === 'done' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 inline" />
+                      ) : p.status === 'error' ? (
+                        'Erro'
+                      ) : (
+                        `${p.progress}%`
+                      )}
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-[#f5f1ea]/10 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        p.status === 'done'
+                          ? 'bg-emerald-400'
+                          : p.status === 'error'
+                            ? 'bg-red-500'
+                            : 'bg-[#e8342a]'
+                      }`}
+                      style={{ width: `${p.progress}%` }}
+                    />
+                  </div>
+                </div>
               </div>
-            )}
-          </div>
-        )}
-
-        {uploadProgress && !uploading && (
-          <div className="pt-2 flex items-center justify-center gap-2 text-xs text-emerald-400 font-medium animate-in fade-in">
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{uploadProgress}</span>
+            ))}
           </div>
         )}
 
         {error && (
-          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-red-400 font-medium animate-in fade-in">
+          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-red-400 font-medium">
             <div className="flex items-center gap-1.5 text-center">
               <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-500" />
               <span>{error}</span>
             </div>
-            {lastFailedFile && (
+            {lastFailedFiles.length > 0 && (
               <button
                 type="button"
-                onClick={retryLastUpload}
-                className="inline-flex items-center gap-1.5 px-3 py-1 bg-red-950/80 border border-red-500/50 text-red-200 hover:text-white hover:bg-red-900 text-[11px] font-display uppercase tracking-wider transition-colors mt-1 sm:mt-0"
+                onClick={() => handleUploadFiles(lastFailedFiles)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 bg-red-950/80 border border-red-500/50 text-red-200 hover:text-white hover:bg-red-900 text-[11px] font-display uppercase tracking-wider transition-colors"
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>Tentar Novamente</span>
+                <span>Tentar Novamente ({lastFailedFiles.length})</span>
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* 2. GRELHA DE MÍDIAS DO PROJETO */}
+      {/* 2. GALERIA REORDENÁVEL POR ARRASTAR (DRAG & DROP) */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between border-b border-[#f5f1ea]/10 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f5f1ea]/10 pb-3">
           <div className="space-y-0.5">
             <h4 className="font-display text-xs uppercase tracking-widest text-[#f5f1ea]/80">
               Galeria do Projeto ({media.length} {media.length === 1 ? 'mídia' : 'mídias'})
             </h4>
             <p className="text-[11px] text-[#f5f1ea]/50">
-              Selecione a imagem de capa, defina a tipologia arquitetónica, legendas e textos
-              alternativos.
+              Arraste pela pega para reordenar, escolha a imagem de capa e ajuste as legendas.
             </p>
           </div>
 
@@ -483,206 +824,56 @@ export function ProjectMediaManager({
           <div className="p-8 border border-[#f5f1ea]/10 bg-[#0c0c0d] text-center space-y-2">
             <ImageIcon className="w-8 h-8 text-[#f5f1ea]/30 mx-auto" />
             <p className="text-xs text-[#f5f1ea]/50">
-              Ainda não existem imagens associadas a este projeto. Utilize os botões acima para
-              adicionar.
+              Ainda não existem imagens associadas a este projeto. Arraste ficheiros para a zona
+              acima.
             </p>
           </div>
         ) : (
-          <div className="space-y-4">
-            {media.map((item, index) => {
-              const isCover = coverImage === item.url;
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragEnd={handleDragEnd}
+          >
+            <SortableContext items={sortIds} strategy={verticalListSortingStrategy}>
+              <div className="space-y-4">
+                {media.map((item, index) => {
+                  const sortId = sortIds[index];
+                  const isCover = coverImage === item.url;
 
-              return (
-                <div
-                  key={item.id || item.url + index}
-                  className={`p-4 border transition-all bg-[#0c0c0d] grid grid-cols-1 md:grid-cols-12 gap-4 items-start ${
-                    isCover
-                      ? 'border-[#e8342a] ring-1 ring-[#e8342a]/50'
-                      : 'border-[#f5f1ea]/10 hover:border-[#f5f1ea]/25'
-                  }`}
-                >
-                  {/* Thumbnail e Badge de Capa */}
-                  <div className="md:col-span-3 space-y-2">
-                    <div className="relative aspect-[16/10] bg-black overflow-hidden border border-[#f5f1ea]/10">
-                      <Image
-                        src={item.url}
-                        alt={item.alt || 'Mídia do projeto'}
-                        fill
-                        sizes="(max-width: 768px) 100vw, 200px"
-                        className="object-cover"
-                      />
-
-                      {isCover && (
-                        <div className="absolute top-2 left-2 bg-[#e8342a] text-white px-2 py-0.5 text-[9px] font-display uppercase tracking-widest flex items-center gap-1 shadow-md">
-                          <Star className="w-3 h-3 fill-current" />
-                          <span>Capa</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Botões de Ação na Thumbnail */}
-                    <div className="flex flex-col gap-1.5">
-                      {/* Botão para definir como capa */}
-                      <button
-                        type="button"
-                        onClick={() => onCoverImageChange(item.url)}
-                        className={`w-full py-1.5 px-2 text-[11px] font-display uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
-                          isCover
-                            ? 'bg-[#e8342a] text-white'
-                            : 'border border-[#f5f1ea]/20 text-[#f5f1ea]/80 hover:border-[#e8342a] hover:text-[#e8342a]'
-                        }`}
-                      >
-                        <Star className={`w-3 h-3 ${isCover ? 'fill-current' : ''}`} />
-                        <span>{isCover ? 'Imagem de Capa' : 'Definir como Capa'}</span>
-                      </button>
-
-                      {/* Botão para Substituir Imagem */}
-                      <button
-                        type="button"
-                        disabled={uploading}
-                        onClick={() => {
-                          setReplacingIndex(index);
-                          replaceInputRef.current?.click();
-                        }}
-                        className="w-full py-1.5 px-2 text-[11px] font-display uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors border border-[#f5f1ea]/20 text-[#f5f1ea]/80 hover:border-white hover:text-white disabled:opacity-50"
-                        title="Substituir por outra imagem mantendo legendas e ordem"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${replacingIndex === index && uploading ? 'animate-spin text-[#e8342a]' : ''}`} />
-                        <span>{replacingIndex === index && uploading ? 'A substituir...' : 'Substituir Imagem'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Campos de Edição da Mídia */}
-                  <div className="md:col-span-8 space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {/* Tipo de Mídia */}
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-display uppercase tracking-widest text-[#f5f1ea]/60">
-                          Tipo de Desenho / Fotografia
-                        </label>
-                        <select
-                          value={item.type}
-                          onChange={(e) =>
-                            updateItem(
-                              index,
-                              'type',
-                              e.target.value as ProjectMediaItem['type']
-                            )
-                          }
-                          className="w-full px-3 py-1.5 bg-[#141416] border border-[#f5f1ea]/15 text-xs text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
-                        >
-                          {MEDIA_TYPES.map((t) => (
-                            <option key={t.value} value={t.value}>
-                              {t.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Texto Alternativo (ALT) */}
-                      <div className="space-y-1">
-                        <label className="text-[10px] font-display uppercase tracking-widest text-[#f5f1ea]/60">
-                          Texto Alternativo / Acessibilidade (ALT)
-                        </label>
-                        <input
-                          type="text"
-                          value={item.alt}
-                          onChange={(e) => updateItem(index, 'alt', e.target.value)}
-                          placeholder="Ex: Perspetiva frontal da fachada poente"
-                          className="w-full px-3 py-1.5 bg-[#141416] border border-[#f5f1ea]/15 text-xs text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Legenda (Caption) Visível */}
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-display uppercase tracking-widest text-[#f5f1ea]/60">
-                        Legenda Editorial da Imagem (visível no website)
-                      </label>
-                      <input
-                        type="text"
-                        value={item.caption || ''}
-                        onChange={(e) => updateItem(index, 'caption', e.target.value)}
-                        placeholder="Ex: Pormenor dos elementos vazados de ventilação natural."
-                        className="w-full px-3 py-1.5 bg-[#141416] border border-[#f5f1ea]/15 text-xs text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
-                      />
-                    </div>
-
-                    {/* URL direta (apenas informativa) */}
-                    <div className="text-[10px] font-mono text-[#f5f1ea]/40 truncate">
-                      Caminho: {item.url}
-                    </div>
-                  </div>
-
-                  {/* Ações de Reordenação e Eliminação */}
-                  <div className="md:col-span-1 flex md:flex-col items-center justify-between md:justify-start gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-[#f5f1ea]/10">
-                    <button
-                      type="button"
-                      disabled={index === 0}
-                      onClick={() => moveItem(index, 'up')}
-                      title="Mover para cima"
-                      aria-label="Mover para cima"
-                      className="p-2 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20 transition-colors"
-                    >
-                      <ArrowUp className="w-4 h-4" />
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={index === media.length - 1}
-                      onClick={() => moveItem(index, 'down')}
-                      title="Mover para baixo"
-                      aria-label="Mover para baixo"
-                      className="p-2 text-[#f5f1ea]/50 hover:text-white disabled:opacity-20 transition-colors"
-                    >
-                      <ArrowDown className="w-4 h-4" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteIndex(index)}
-                      title="Remover imagem da galeria"
-                      aria-label="Remover imagem da galeria"
-                      className="p-2 text-red-400 hover:text-red-300 hover:bg-red-950/30 transition-colors md:mt-4"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Diálogo Inline de Confirmação de Remoção da Galeria */}
-                  {confirmDeleteIndex === index && (
-                    <div className="md:col-span-12 p-3 bg-red-950/60 border border-red-500/40 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs animate-in fade-in duration-150">
-                      <div className="flex items-center gap-2 text-red-200">
-                        <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400" />
-                        <span>Deseja remover esta imagem da galeria deste projeto?</span>
-                      </div>
-                      <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                        <button
-                          type="button"
-                          onClick={() => confirmRemoveItem(index)}
-                          className="px-3 py-1.5 bg-red-600 text-white font-display text-[10px] uppercase tracking-wider hover:bg-red-500 transition-colors"
-                        >
-                          Sim, Remover
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteIndex(null)}
-                          className="px-3 py-1.5 border border-[#f5f1ea]/20 text-[#f5f1ea] font-display text-[10px] uppercase tracking-wider hover:bg-white hover:text-black transition-colors"
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                  return (
+                    <SortableMediaRow
+                      key={sortId}
+                      sortId={sortId}
+                      item={item}
+                      index={index}
+                      total={media.length}
+                      isCover={isCover}
+                      uploading={uploading}
+                      isReplacingThis={replacingIndex === index}
+                      isConfirmingDelete={confirmDeleteIndex === index}
+                      onSetCover={() => {
+                        onCoverImageChange(item.url);
+                        toast.success('Definida como imagem de capa.');
+                      }}
+                      onStartReplace={() => {
+                        setReplacingIndex(index);
+                        replaceInputRef.current?.click();
+                      }}
+                      onUpdateField={(field, val) => updateItem(index, field, val)}
+                      onMove={(dir) => moveItem(index, dir)}
+                      onRequestDelete={() => setConfirmDeleteIndex(index)}
+                      onConfirmDelete={() => confirmRemoveItem(index)}
+                      onCancelDelete={() => setConfirmDeleteIndex(null)}
+                    />
+                  );
+                })}
+              </div>
+            </SortableContext>
+          </DndContext>
         )}
       </div>
 
-      {/* MODAL DA BIBLIOTECA DE MÍDIA */}
+      {/* MODAL DA BIBLIOTECA */}
       {isLibraryOpen && (
         <div
           className="fixed inset-0 z-[120] bg-black/90 backdrop-blur-md flex items-center justify-center p-4 sm:p-8"
@@ -715,10 +906,11 @@ export function ProjectMediaManager({
               ) : libraryMedia.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                   {libraryMedia.map((m) => (
-                    <div
+                    <button
+                      type="button"
                       key={m.id}
                       onClick={() => addFromLibrary(m.url, m.alt)}
-                      className="group relative aspect-[4/3] bg-black cursor-pointer border border-[#f5f1ea]/10 hover:border-[#e8342a] overflow-hidden transition-all"
+                      className="group relative aspect-[4/3] bg-black cursor-pointer border border-[#f5f1ea]/10 hover:border-[#e8342a] overflow-hidden transition-all text-left"
                     >
                       <Image
                         src={m.url}
@@ -727,12 +919,7 @@ export function ProjectMediaManager({
                         sizes="200px"
                         className="object-cover group-hover:scale-105 transition-transform"
                       />
-                      <div className="absolute inset-x-0 bottom-0 p-1.5 bg-black/80 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <span className="text-[9px] font-mono text-[#f5f1ea] block truncate">
-                          {m.url.replace('/images/', '')}
-                        </span>
-                      </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               ) : (

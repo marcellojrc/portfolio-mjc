@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { toast } from 'sonner';
 import { slugify } from '@/lib/utils';
 import { Save, ArrowLeft, Loader2, CheckCircle2, AlertCircle, Eye } from 'lucide-react';
 import {
@@ -10,6 +11,7 @@ import {
   type ProjectMediaItem,
 } from '@/components/admin/ProjectMediaManager';
 import { safeFetchJson } from '@/lib/api-client';
+import { useSaveShortcut } from '@/hooks/useSaveShortcut';
 
 export interface ProjectFormData {
   id?: string;
@@ -72,14 +74,17 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
     }
   );
 
-  const [mediaItems, setMediaItems] = useState<ProjectMediaItem[]>(
-    initialData?.media || []
-  );
-
+  const [mediaItems, setMediaItems] = useState<ProjectMediaItem[]>(initialData?.media || []);
+  const [isDirty, setIsDirty] = useState(false);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  function updateField<K extends keyof ProjectFormData>(key: K, value: ProjectFormData[K]) {
+    setFormData((prev) => ({ ...prev, [key]: value }));
+    setIsDirty(true);
+  }
 
   function handleTitleChange(e: React.ChangeEvent<HTMLInputElement>) {
     const newTitle = e.target.value;
@@ -88,23 +93,23 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
       title: newTitle,
       slug: isEdit ? prev.slug : slugify(newTitle),
     }));
+    setIsDirty(true);
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  const saveProject = useCallback(async () => {
+    if (loading) return;
     setLoading(true);
     setFeedback(null);
 
-    // Validação mínima de imagem de capa
     const finalCover =
       formData.coverImage || (mediaItems.length > 0 ? mediaItems[0].url : '');
 
     if (!finalCover) {
       setLoading(false);
-      setFeedback({
-        type: 'error',
-        text: 'Adicione pelo menos uma imagem ao projeto para definir a imagem de capa.',
-      });
+      const errText =
+        'Adicione pelo menos uma imagem ao projeto para definir a imagem de capa.';
+      setFeedback({ type: 'error', text: errText });
+      toast.error(errText);
       return;
     }
 
@@ -114,9 +119,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
       media: mediaItems,
     };
 
-    const url = isEdit
-      ? `/api/admin/projects/${formData.id}`
-      : '/api/admin/projects';
+    const url = isEdit ? `/api/admin/projects/${formData.id}` : '/api/admin/projects';
     const method = isEdit ? 'PUT' : 'POST';
 
     try {
@@ -134,42 +137,63 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
         throw new Error(data.error || 'Erro ao guardar o projeto.');
       }
 
-      setFeedback({
-        type: 'success',
-        text: isEdit
-          ? 'Projeto e mídias atualizados com sucesso!'
-          : 'Projeto criado com sucesso! A redirecionar...',
-      });
+      const okMsg = isEdit
+        ? 'Projeto e galeria guardados e publicados com sucesso!'
+        : 'Projeto criado com sucesso!';
+
+      setIsDirty(false);
+      setFeedback({ type: 'success', text: okMsg });
+      toast.success(okMsg);
 
       if (!isEdit && data.project?.id) {
         const newProjectId = data.project.id;
         setTimeout(() => {
           router.push(`/admin/projects/${newProjectId}/edit`);
-        }, 1200);
+        }, 800);
       } else {
         router.refresh();
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro na comunicação.';
       setFeedback({ type: 'error', text: msg });
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
+  }, [formData, isEdit, loading, mediaItems, router]);
+
+  useSaveShortcut({
+    onSave: saveProject,
+    enabled: !loading,
+    isDirty,
+  });
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await saveProject();
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-8 max-w-5xl">
-      {/* Top Bar com Ações */}
-      <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-[#141416] border border-[#f5f1ea]/10 sticky top-0 z-20 backdrop-blur-md">
-        <Link
-          href="/admin/projects"
-          className="inline-flex items-center gap-2 text-xs font-display uppercase tracking-wider text-[#f5f1ea]/60 hover:text-white transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Voltar à Lista</span>
-        </Link>
-
+      {/* Top Bar Sticky com Indicador de Estado e Atalho Ctrl+S */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-[#141416]/95 border border-[#f5f1ea]/15 sticky top-0 z-20 backdrop-blur-md shadow-xl">
         <div className="flex items-center gap-3">
+          <Link
+            href="/admin/projects"
+            className="inline-flex items-center gap-2 text-xs font-display uppercase tracking-wider text-[#f5f1ea]/65 hover:text-white transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Projetos</span>
+          </Link>
+
+          {isDirty && (
+            <span className="px-2 py-0.5 bg-amber-950/70 border border-amber-500/40 text-amber-200 text-[10px] font-mono uppercase tracking-wider">
+              Alterações por guardar
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5">
           {isEdit && formData.slug && (
             <Link
               href={`/projects/${formData.slug}`}
@@ -177,7 +201,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
               className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#f5f1ea]/20 text-xs font-display uppercase tracking-wider text-[#f5f1ea] hover:bg-white hover:text-black transition-colors"
             >
               <Eye className="w-3.5 h-3.5" />
-              <span>Ver no Site</span>
+              <span className="hidden sm:inline">Ver no Site</span>
             </Link>
           )}
 
@@ -185,18 +209,21 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             type="submit"
             disabled={loading}
             className="inline-flex items-center gap-2 px-5 py-2 bg-[#e8342a] text-white font-display text-xs uppercase tracking-wider hover:bg-white hover:text-black transition-colors disabled:opacity-50"
+            title="Guardar (Ctrl+S)"
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <Save className="w-4 h-4" />
             )}
-            <span>{isEdit ? 'Guardar Alterações' : 'Criar Projeto'}</span>
+            <span>{isEdit ? 'Guardar' : 'Criar Projeto'}</span>
+            <kbd className="hidden md:inline-block ml-1 px-1.5 py-0.5 text-[9px] font-mono bg-black/30 border border-white/20">
+              Ctrl+S
+            </kbd>
           </button>
         </div>
       </div>
 
-      {/* Feedback Alert */}
       {feedback && (
         <div
           className={`p-4 border flex items-center gap-3 text-sm ${
@@ -216,7 +243,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
 
       {/* 01. Identificação Principal */}
       <div className="p-6 sm:p-8 border border-[#f5f1ea]/10 bg-[#141416] space-y-6">
-        <h3 className="font-display text-base text-[#f5f1ea] uppercase tracking-wider text-[#e8342a]">
+        <h3 className="font-display text-base uppercase tracking-wider text-[#e8342a]">
           01. Identificação Geral do Projeto
         </h3>
 
@@ -229,7 +256,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
               type="text"
               required
               value={formData.number}
-              onChange={(e) => setFormData({ ...formData, number: e.target.value })}
+              onChange={(e) => updateField('number', e.target.value)}
               placeholder="01"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] font-mono focus:outline-none focus:border-[#e8342a]"
             />
@@ -257,7 +284,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
               type="text"
               required
               value={formData.slug}
-              onChange={(e) => setFormData({ ...formData, slug: slugify(e.target.value) })}
+              onChange={(e) => updateField('slug', slugify(e.target.value))}
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] font-mono focus:outline-none focus:border-[#e8342a]"
             />
           </div>
@@ -268,7 +295,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             </label>
             <select
               value={formData.category}
-              onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+              onChange={(e) => updateField('category', e.target.value)}
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             >
               {CATEGORIES.map((cat) => (
@@ -287,7 +314,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
               type="text"
               required
               value={formData.location}
-              onChange={(e) => setFormData({ ...formData, location: e.target.value })}
+              onChange={(e) => updateField('location', e.target.value)}
               placeholder="Maputo, Moçambique"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             />
@@ -301,7 +328,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
               type="text"
               required
               value={formData.year}
-              onChange={(e) => setFormData({ ...formData, year: e.target.value })}
+              onChange={(e) => updateField('year', e.target.value)}
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] font-mono focus:outline-none focus:border-[#e8342a]"
             />
           </div>
@@ -314,7 +341,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
               type="text"
               required
               value={formData.status}
-              onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+              onChange={(e) => updateField('status', e.target.value)}
               placeholder="Concluído"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             />
@@ -324,8 +351,8 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
 
       {/* 02. Parâmetros Técnicos & Metadados */}
       <div className="p-6 sm:p-8 border border-[#f5f1ea]/10 bg-[#141416] space-y-6">
-        <h3 className="font-display text-base text-[#f5f1ea] uppercase tracking-wider text-[#e8342a]">
-          02. Parâmetros Técnicos & Competências
+        <h3 className="font-display text-base uppercase tracking-wider text-[#e8342a]">
+          02. Parâmetros Técnicos & Competências (Ligação ao CV)
         </h3>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -336,7 +363,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             <input
               type="text"
               value={formData.area}
-              onChange={(e) => setFormData({ ...formData, area: e.target.value })}
+              onChange={(e) => updateField('area', e.target.value)}
               placeholder="Ex: 280 m²"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             />
@@ -344,13 +371,13 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
 
           <div className="space-y-2">
             <label className="text-xs font-display uppercase tracking-widest text-[#f5f1ea]/70">
-              Papel Desempenhado (Role)
+              Teu Papel / Responsabilidade na Obra
             </label>
             <input
               type="text"
               value={formData.role}
-              onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-              placeholder="Ex: Arquiteto Autor, Modelação BIM"
+              onChange={(e) => updateField('role', e.target.value)}
+              placeholder="Ex: Arquiteto Autor · Coordenação BIM"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             />
           </div>
@@ -362,7 +389,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             <input
               type="text"
               value={formData.software}
-              onChange={(e) => setFormData({ ...formData, software: e.target.value })}
+              onChange={(e) => updateField('software', e.target.value)}
               placeholder="Ex: Autodesk Revit, Lumion, AutoCAD"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             />
@@ -375,7 +402,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             <input
               type="text"
               value={formData.services}
-              onChange={(e) => setFormData({ ...formData, services: e.target.value })}
+              onChange={(e) => updateField('services', e.target.value)}
               placeholder="Ex: Estudo Prévio, Projeto de Execução, BIM"
               className="w-full px-4 py-2.5 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a]"
             />
@@ -385,7 +412,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
 
       {/* 03. Gestão Completa de Imagens & Capa */}
       <div className="p-6 sm:p-8 border border-[#f5f1ea]/10 bg-[#141416] space-y-6">
-        <h3 className="font-display text-base text-[#f5f1ea] uppercase tracking-wider text-[#e8342a]">
+        <h3 className="font-display text-base uppercase tracking-wider text-[#e8342a]">
           03. Mídias, Fotografias & Imagem de Capa
         </h3>
 
@@ -393,14 +420,20 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
           media={mediaItems}
           coverImage={formData.coverImage}
           projectId={formData.id}
-          onCoverImageChange={(url) => setFormData((prev) => ({ ...prev, coverImage: url }))}
-          onMediaChange={(newMedia) => setMediaItems(newMedia)}
+          onCoverImageChange={(url) => {
+            setFormData((prev) => ({ ...prev, coverImage: url }));
+            setIsDirty(true);
+          }}
+          onMediaChange={(newMedia) => {
+            setMediaItems(newMedia);
+            setIsDirty(true);
+          }}
         />
       </div>
 
       {/* 04. Memória Descritiva & Conteúdo */}
       <div className="p-6 sm:p-8 border border-[#f5f1ea]/10 bg-[#141416] space-y-6">
-        <h3 className="font-display text-base text-[#f5f1ea] uppercase tracking-wider text-[#e8342a]">
+        <h3 className="font-display text-base uppercase tracking-wider text-[#e8342a]">
           04. Memória Descritiva & Textos de Case Study
         </h3>
 
@@ -412,7 +445,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             required
             rows={4}
             value={formData.description}
-            onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+            onChange={(e) => updateField('description', e.target.value)}
             className="w-full px-4 py-3 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a] resize-y"
           />
         </div>
@@ -424,7 +457,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
           <textarea
             rows={3}
             value={formData.concept}
-            onChange={(e) => setFormData({ ...formData, concept: e.target.value })}
+            onChange={(e) => updateField('concept', e.target.value)}
             placeholder="Princípios formais, bioclimáticos e de circulação..."
             className="w-full px-4 py-3 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a] resize-y"
           />
@@ -437,18 +470,18 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
           <textarea
             rows={3}
             value={formData.technicalDetails}
-            onChange={(e) => setFormData({ ...formData, technicalDetails: e.target.value })}
+            onChange={(e) => updateField('technicalDetails', e.target.value)}
             placeholder="Detalhes estruturais, quantitativos BIM ou soluções executivas..."
             className="w-full px-4 py-3 bg-[#0c0c0d] border border-[#f5f1ea]/15 text-sm text-[#f5f1ea] focus:outline-none focus:border-[#e8342a] resize-y"
           />
         </div>
 
-        <div className="flex items-center gap-8 pt-4 border-t border-[#f5f1ea]/10">
+        <div className="flex flex-wrap items-center gap-8 pt-4 border-t border-[#f5f1ea]/10">
           <label className="flex items-center gap-2.5 cursor-pointer text-xs font-display uppercase tracking-wider text-[#f5f1ea]">
             <input
               type="checkbox"
               checked={formData.published}
-              onChange={(e) => setFormData({ ...formData, published: e.target.checked })}
+              onChange={(e) => updateField('published', e.target.checked)}
               className="w-4 h-4 accent-[#e8342a]"
             />
             <span>Publicado no Website</span>
@@ -458,7 +491,7 @@ export function ProjectForm({ initialData, isEdit = false }: ProjectFormProps) {
             <input
               type="checkbox"
               checked={formData.featured}
-              onChange={(e) => setFormData({ ...formData, featured: e.target.checked })}
+              onChange={(e) => updateField('featured', e.target.checked)}
               className="w-4 h-4 accent-[#e8342a]"
             />
             <span>Destacar na Homepage</span>

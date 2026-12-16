@@ -1,16 +1,15 @@
 import { uploadPresigned, upload } from '@vercel/blob/client';
 import {
-  validateFileBeforeUpload,
   validateFileContentBeforeUpload,
   ALLOWED_IMAGE_EXTENSIONS,
 } from './image-validation';
 import { slugify } from './utils';
 
 /**
- * Utilitário seguro para efetuar pedidos e parsing de respostas da API no CMS.
- * Garante que NUNCA é chamado `response.json()` de forma cega em respostas de texto simples ou HTML,
- * prevenindo o erro: SyntaxError: "Unexpected token 'R', 'Request Er'... is not valid JSON".
+ * Limite seguro (4.4 MB) para fallback via rota de servidor Next.js (/api/admin/upload)
+ * abaixo do teto de 4.5 MB das Serverless Functions da Vercel.
  */
+export const SERVER_FALLBACK_MAX_BYTES = Math.floor(4.4 * 1024 * 1024);
 
 export interface ApiResponse<T = any> {
   success?: boolean;
@@ -27,26 +26,22 @@ export async function parseApiResponse<T = any>(res: Response): Promise<T> {
   const isJson = contentType.toLowerCase().includes('application/json');
 
   if (!res.ok) {
-    // 1. Se a resposta for JSON estruturado com mensagem de erro da nossa API
     if (isJson) {
       try {
         const errorData = await res.json();
         const msg = errorData?.error || errorData?.message || `Erro no pedido (HTTP ${res.status})`;
         throw new Error(msg);
       } catch (jsonErr: unknown) {
-        // Se já for um Error instanciado acima com a mensagem do backend, propaga-lo
         if (jsonErr instanceof Error && !jsonErr.message.includes('JSON')) {
           throw jsonErr;
         }
       }
     }
 
-    // 2. Se NÃO for JSON (ex.: texto simples ou HTML do Vercel/Proxy/Gateway)
     const rawText = await res.text().catch(() => '');
     const cleanText = rawText.trim();
     const lowerText = cleanText.toLowerCase();
 
-    // 2.1. Erro 413 - Payload / Request Entity Too Large
     if (
       res.status === 413 ||
       lowerText.includes('entity too large') ||
@@ -58,7 +53,6 @@ export async function parseApiResponse<T = any>(res: Response): Promise<T> {
       );
     }
 
-    // 2.2. Erro 408 / 504 - Timeout de rede ou gateway
     if (
       res.status === 408 ||
       res.status === 504 ||
@@ -70,26 +64,22 @@ export async function parseApiResponse<T = any>(res: Response): Promise<T> {
       );
     }
 
-    // 2.3. Erro 401 / 403 - Autenticação / Permissões
     if (res.status === 401 || res.status === 403) {
       throw new Error(
         'A sua sessão expirou ou não tem permissões de administrador. Por favor inicie sessão novamente.'
       );
     }
 
-    // 2.4. Erro 429 - Rate Limit
     if (res.status === 429) {
       throw new Error('Demasiados pedidos efetuados. Aguarde um momento antes de tentar novamente.');
     }
 
-    // 2.5. Outros erros 5xx de infraestrutura
     if (res.status >= 500) {
       throw new Error(
         'Ocorreu um erro no servidor ao processar o ficheiro. Tente novamente dentro de instantes.'
       );
     }
 
-    // 2.6. Se for um texto simples curto e legível (não HTML)
     if (cleanText && !cleanText.startsWith('<') && cleanText.length <= 150) {
       throw new Error(cleanText);
     }
@@ -97,7 +87,6 @@ export async function parseApiResponse<T = any>(res: Response): Promise<T> {
     throw new Error(`Erro na comunicação com o servidor (Código HTTP ${res.status}).`);
   }
 
-  // Se a resposta for de sucesso (status 200..299):
   if (isJson) {
     try {
       return (await res.json()) as T;
@@ -106,17 +95,12 @@ export async function parseApiResponse<T = any>(res: Response): Promise<T> {
     }
   }
 
-  // Caso incomum: status 2xx mas sem content-type application/json
-  const rawText = await res.text().catch(() => '');
+  await res.text().catch(() => '');
   throw new Error(
     `Resposta inesperada do servidor (esperado JSON, recebido ${contentType || 'formato desconhecido'}).`
   );
 }
 
-/**
- * Wrapper de fetch que garante parsing robusto e tipado de respostas JSON,
- * capturando falhas de gateway e erros não-JSON antes de qualquer SyntaxError.
- */
 export async function safeFetchJson<T = any>(
   input: RequestInfo | URL,
   init?: RequestInit
@@ -137,26 +121,73 @@ export interface DirectUploadResult {
   contentType: string;
 }
 
+function isHardValidationOrAuthError(status: number | null, msg: string): boolean {
+  if (status === 401 || status === 403 || status === 404) return true;
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('não autenticado') ||
+    lower.includes('acesso negado') ||
+    lower.includes('permissões de administrador') ||
+    lower.includes('svg não são permitidos') ||
+    lower.includes('gif não é permitido') ||
+    lower.includes('extensão de ficheiro não permitida') ||
+    lower.includes('não foi encontrado')
+  );
+}
+
+async function uploadViaServerRoute(
+  file: File,
+  options?: DirectUploadOptions
+): Promise<DirectUploadResult> {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  if (options?.onProgress) {
+    options.onProgress(25);
+  }
+
+  const serverData = await safeFetchJson<{
+    success: boolean;
+    url: string;
+    filename?: string;
+    error?: string;
+  }>('/api/admin/upload', {
+    method: 'POST',
+    body: formData,
+  });
+
+  if (!serverData.success || !serverData.url) {
+    throw new Error(serverData.error || 'Falha no upload de ficheiro.');
+  }
+
+  if (options?.onProgress) {
+    options.onProgress(100);
+  }
+
+  return {
+    url: serverData.url,
+    pathname: serverData.filename || file.name,
+    size: file.size,
+    contentType: file.type,
+  };
+}
+
 /**
- * Executa o Direct Client Upload para o Vercel Blob.
- *
- * 1. O ficheiro binário é transmitido DIRECTAMENTE do navegador para o Vercel Blob
- *    (sem passar pelo limite de 4.5MB da Serverless Function).
- * 2. Em produção: o Direct Client Upload é obrigatório. Se falhar, emite erro claro.
- * 3. Em desenvolvimento local offline: caso o Vercel Blob não esteja configurado,
- *    utiliza fallback para o disco local de modo a permitir desenvolvimento sem credenciais de nuvem.
+ * Executa upload resiliente em 3 níveis:
+ * 1. Direct Client Upload via URLs Pré-assinadas OIDC (`uploadPresigned`).
+ * 2. Negociação automática para Client Token (`upload`) se o servidor sinalizar `BLOB_PREFER_CLIENT_TOKEN`.
+ * 3. Fallback transparente para `/api/admin/upload` em desenvolvimento local OU para ficheiros até 4.4MB
+ *    caso o upload direto cliente-nuvem falhe por bloqueio transitório de rede/CORS/OIDC.
  */
 export async function uploadAssetDirectly(
   file: File,
   options?: DirectUploadOptions
 ): Promise<DirectUploadResult> {
-  // 1. Validação prévia de arquivo no cliente (tamanho até 50MB, MIME real, ficheiro não vazio)
   const validation = await validateFileContentBeforeUpload(file);
   if (!validation.valid) {
     throw new Error(validation.error || 'Ficheiro inválido.');
   }
 
-  // Sanitizar o nome base para o pathname
   const rawName = file.name.replace(/\.[^/.]+$/, '');
   const cleanBase = slugify(rawName || 'upload');
   const dotIndex = file.name.lastIndexOf('.');
@@ -167,18 +198,18 @@ export async function uploadAssetDirectly(
   }
 
   const pathname = `projects/${cleanBase}${ext}`;
+  const clientPayload = JSON.stringify({ projectId: options?.projectId || null });
+  const useMultipart = file.size > 5 * 1024 * 1024;
 
   try {
-    // 2. Direct Client Upload para o Vercel Blob via URLs pré-assinadas (Presigned URLs / OIDC)
+    // NÍVEL 1: Direct Client Upload via Presigned URL (OIDC / BLOB_STORE_ID)
     const blob = await uploadPresigned(pathname, file, {
       access: 'public',
       handleUploadUrl: '/api/admin/upload/token',
-      clientPayload: JSON.stringify({ projectId: options?.projectId || null }),
-      multipart: true,
+      clientPayload,
+      multipart: useMultipart,
       onUploadProgress: ({ percentage }) => {
-        if (options?.onProgress) {
-          options.onProgress(Math.round(percentage));
-        }
+        options?.onProgress?.(Math.round(percentage));
       },
     });
 
@@ -189,11 +220,18 @@ export async function uploadAssetDirectly(
       contentType: blob.contentType || file.type,
     };
   } catch (err: unknown) {
-    let errorMsg = err instanceof Error ? err.message : String(err);
+    const rawSdkError = err instanceof Error ? err.message : String(err);
+    let probedError = rawSdkError;
+    let probedCode: string | null = null;
+    let probedStatus: number | null = null;
 
-    // Se o erro for genérico do SDK ("Failed to retrieve the presigned URL" / "client token"),
-    // fazemos probe à rota de token para obter a mensagem exata devolvida pelo servidor
-    if (errorMsg.includes('Failed to retrieve') || errorMsg.includes('BlobError')) {
+    // Inspecionar causa exata no endpoint de token SEM perder rawSdkError
+    if (
+      rawSdkError.includes('Failed to retrieve') ||
+      rawSdkError.includes('BlobError') ||
+      rawSdkError.includes('network') ||
+      rawSdkError.includes('presigned')
+    ) {
       try {
         const probeRes = await fetch('/api/admin/upload/token', {
           method: 'POST',
@@ -202,75 +240,143 @@ export async function uploadAssetDirectly(
             type: 'blob.generate-presigned-url',
             payload: {
               pathname,
-              clientPayload: JSON.stringify({ projectId: options?.projectId || null }),
-              multipart: true,
+              clientPayload,
+              multipart: useMultipart,
             },
           }),
         });
+        probedStatus = probeRes.status;
         const probeData = (await probeRes.json().catch(() => null)) as {
+          code?: string;
           error?: string;
           message?: string;
         } | null;
+
+        if (probeData?.code) probedCode = probeData.code;
         if (probeData?.error || probeData?.message) {
-          errorMsg = probeData.error || probeData.message || errorMsg;
+          probedError = probeData.error || probeData.message || rawSdkError;
         }
       } catch {
-        // mantém o errorMsg original se o probe falhar
+        // mantém rawSdkError caso o probe de rede falhe
       }
     }
 
-    // Se for erro de permissões ou autorização, propagar sem tentar fallback
-    if (
-      errorMsg.includes('Não autenticado') ||
-      errorMsg.includes('Acesso negado') ||
-      errorMsg.includes('permissões de administrador')
-    ) {
-      throw new Error(errorMsg);
+    // Nunca fazer fallback se o erro for de autenticação, permissões ou formato inválido
+    if (isHardValidationOrAuthError(probedStatus, probedError)) {
+      throw new Error(probedError);
     }
 
-    // Regra 5: Fallback para disco local APENAS em desenvolvimento local se o Vercel Blob não estiver configurado
+    // NÍVEL 2: Alternância automática para Client Token (BLOB_READ_WRITE_TOKEN)
+    if (probedCode === 'BLOB_PREFER_CLIENT_TOKEN' || probedStatus === 409) {
+      try {
+        const blob = await upload(pathname, file, {
+          access: 'public',
+          handleUploadUrl: '/api/admin/upload/token',
+          clientPayload,
+          multipart: useMultipart,
+          onUploadProgress: ({ percentage }) => {
+            options?.onProgress?.(Math.round(percentage));
+          },
+        });
+
+        return {
+          url: blob.url,
+          pathname: blob.pathname,
+          size: file.size,
+          contentType: blob.contentType || file.type,
+        };
+      } catch (clientTokenErr: unknown) {
+        probedError =
+          clientTokenErr instanceof Error ? clientTokenErr.message : String(clientTokenErr);
+        if (isHardValidationOrAuthError(null, probedError)) {
+          throw new Error(probedError);
+        }
+      }
+    }
+
+    // NÍVEL 3: Fallback seguro via servidor (/api/admin/upload):
+    // - Sempre disponível em ambiente de desenvolvimento local (localhost / 127.0.0.1)
+    // - Disponível em produção como rede de segurança para imagens até 4.4 MB (usa put() no servidor)
     const isLocalDev =
       typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-    if (
-      isLocalDev &&
-      (errorMsg.includes('BLOB_NOT_CONFIGURED_LOCAL') ||
-        errorMsg.includes('development') ||
-        errorMsg.includes('Failed to retrieve') ||
-        errorMsg.includes('Blob credentials'))
-    ) {
-      console.warn('Vercel Blob ausente em ambiente local. A utilizar armazenamento em disco local.');
-      const formData = new FormData();
-      formData.append('file', file);
-
-      const localData = await safeFetchJson<{
-        success: boolean;
-        url: string;
-        filename?: string;
-        error?: string;
-      }>('/api/admin/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!localData.success || !localData.url) {
-        throw new Error(localData.error || 'Falha no upload local.');
+    if (isLocalDev || file.size <= SERVER_FALLBACK_MAX_BYTES) {
+      try {
+        return await uploadViaServerRoute(file, options);
+      } catch (fallbackErr: unknown) {
+        const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        throw new Error(fbMsg);
       }
-
-      if (options?.onProgress) {
-        options.onProgress(100);
-      }
-
-      return {
-        url: localData.url,
-        pathname: localData.filename || file.name,
-        size: file.size,
-        contentType: file.type,
-      };
     }
 
-    // Regra 4: Em produção, Direct Client Upload é estritamente obrigatório
-    throw new Error(`Falha no upload direto para o Vercel Blob: ${errorMsg}`);
+    throw new Error(`Falha no upload direto para o Vercel Blob: ${probedError}`);
   }
+}
+
+export interface MultiUploadOptions {
+  projectId?: string;
+  concurrency?: number;
+  onFileProgress?: (index: number, percentage: number) => void;
+  onFileComplete?: (index: number, outcome: MultiUploadItemResult) => void;
+}
+
+export interface MultiUploadItemResult {
+  file: File;
+  index: number;
+  success: boolean;
+  result?: DirectUploadResult;
+  error?: string;
+}
+
+/**
+ * Carrega múltiplos ficheiros de imagem com concorrência controlada (padrão: 3 simultâneos),
+ * reportando progresso individual por ficheiro sem abortar o lote inteiro se 1 ficheiro falhar.
+ */
+export async function uploadMultipleAssets(
+  files: File[],
+  options?: MultiUploadOptions
+): Promise<MultiUploadItemResult[]> {
+  const concurrency = Math.max(1, Math.min(options?.concurrency ?? 3, 5));
+  const results: MultiUploadItemResult[] = new Array(files.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (nextIndex < files.length) {
+      const currentIndex = nextIndex++;
+      const file = files[currentIndex];
+
+      try {
+        const uploaded = await uploadAssetDirectly(file, {
+          projectId: options?.projectId,
+          onProgress: (pct) => {
+            options?.onFileProgress?.(currentIndex, pct);
+          },
+        });
+        options?.onFileProgress?.(currentIndex, 100);
+        const outcome: MultiUploadItemResult = {
+          file,
+          index: currentIndex,
+          success: true,
+          result: uploaded,
+        };
+        results[currentIndex] = outcome;
+        options?.onFileComplete?.(currentIndex, outcome);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Erro ao carregar imagem.';
+        const outcome: MultiUploadItemResult = {
+          file,
+          index: currentIndex,
+          success: false,
+          error: msg,
+        };
+        results[currentIndex] = outcome;
+        options?.onFileComplete?.(currentIndex, outcome);
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, files.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
 }

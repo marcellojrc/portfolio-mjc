@@ -41,3 +41,7 @@ Thumbs.db
 # Local Scratch & Uploads
 work/
 /public/images/uploads/
+
+# Playwright
+/test-results/
+/playwright-report/
