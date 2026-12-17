@@ -1,25 +1,76 @@
-﻿import { getBaseUrl } from './utils';
+import { getBaseUrl } from './utils';
 
 export interface BreadcrumbItem {
   name: string;
   url: string;
 }
 
-export function getPersonSchema() {
+export interface PersonSchemaOptions {
+  name?: string;
+  image?: string;
+  jobTitle?: string;
+  description?: string;
+  email?: string;
+  locality?: string;
+  sameAs?: string[];
+  knowsAbout?: string[];
+}
+
+export function toAbsoluteUrl(pathOrUrl: string, baseUrl = getBaseUrl()): string {
+  if (!pathOrUrl) return baseUrl;
+  if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
+    return pathOrUrl;
+  }
+  return `${baseUrl}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+}
+
+export function getPersonSchema(options: PersonSchemaOptions = {}) {
   const baseUrl = getBaseUrl();
+  const image = toAbsoluteUrl(options.image || '/images/about_portrait.jpg', baseUrl);
+  const sameAs =
+    options.sameAs && options.sameAs.length > 0
+      ? options.sameAs.filter(Boolean)
+      : [
+          'https://www.linkedin.com/in/marcellojrc/',
+          'https://www.instagram.com/marcellojrc/',
+          'https://github.com/marcellojrc',
+        ];
+
+  const knowsAbout =
+    options.knowsAbout && options.knowsAbout.length > 0
+      ? options.knowsAbout
+      : [
+          'Arquitetura',
+          'Planeamento Físico',
+          'Modelação BIM',
+          'Autodesk Revit',
+          'Dynamo',
+          'QGIS',
+          'OpenStreetMap',
+        ];
+
   return {
     '@type': 'Person',
     '@id': `${baseUrl}/#person`,
-    name: 'Marcelo Junior Cumbe',
+    name: options.name || 'Marcelo Júnior Cumbe',
     alternateName: ['Marcelo Cumbe', 'MarcelloJRC'],
     url: baseUrl,
-    image: `${baseUrl}/images/about_portrait.jpg`,
-    jobTitle: 'Estudante Finalista de Arquitetura e Planeamento Físico',
+    image,
+    jobTitle:
+      options.jobTitle || 'Arquiteto & Planeador Físico (Finalista UEM) · BIM & GIS',
     description:
+      options.description ||
       'Estudante finalista de Arquitetura e Planeamento Físico na Universidade Eduardo Mondlane (UEM). Especializado em modelagem BIM (Autodesk Revit) e Sistemas de Informação Geográfica (SIG com QGIS) em Moçambique.',
+    ...(options.email
+      ? {
+          email: options.email.startsWith('mailto:')
+            ? options.email
+            : `mailto:${options.email}`,
+        }
+      : {}),
     address: {
       '@type': 'PostalAddress',
-      addressLocality: 'Catembe, Maputo',
+      addressLocality: options.locality || 'Catembe, Maputo',
       addressCountry: 'MZ',
     },
     alumniOf: {
@@ -27,24 +78,22 @@ export function getPersonSchema() {
       name: 'Universidade Eduardo Mondlane (UEM)',
       url: 'https://www.uem.mz',
     },
-    sameAs: [
-      'https://www.linkedin.com/in/marcellojrc/',
-      'https://www.instagram.com/marcellojrc/',
-      'https://github.com/marcellojrc',
-    ],
+    knowsAbout,
+    sameAs,
   };
 }
 
-export function getWebSiteSchema() {
+export function getWebSiteSchema(options?: { name?: string; description?: string }) {
   const baseUrl = getBaseUrl();
   return {
     '@type': 'WebSite',
     '@id': `${baseUrl}/#website`,
-    name: 'MJC Architecture',
-    alternateName: 'Marcelo Cumbe Architecture Portfolio',
+    name: options?.name || 'MJC Architecture',
+    alternateName: 'Marcelo Júnior Cumbe — Portfólio & CV de Arquitetura',
     url: baseUrl,
     inLanguage: 'pt-MZ',
     description:
+      options?.description ||
       'Plataforma digital e portfólio profissional de arquitetura, planeamento físico, modelação BIM e cartografia SIG por Marcelo Júnior Cumbe.',
     publisher: {
       '@id': `${baseUrl}/#person`,
@@ -57,9 +106,7 @@ export function getBreadcrumbListSchema(items: BreadcrumbItem[]) {
   return {
     '@type': 'BreadcrumbList',
     itemListElement: items.map((item, index) => {
-      const fullUrl = item.url.startsWith('http')
-        ? item.url
-        : `${baseUrl}${item.url.startsWith('/') ? '' : '/'}${item.url}`;
+      const fullUrl = toAbsoluteUrl(item.url, baseUrl);
       return {
         '@type': 'ListItem',
         position: index + 1,
@@ -102,6 +149,31 @@ export function getWebPageSchema(options: {
   return schema;
 }
 
+export function getProjectListSchema(
+  projects: Array<{
+    slug: string;
+    title: string;
+    coverImage: string;
+    category?: string;
+  }>,
+  listName = 'Projetos Arquitetónicos — MJC Architecture'
+) {
+  const baseUrl = getBaseUrl();
+
+  return {
+    '@type': 'ItemList',
+    name: listName,
+    numberOfItems: projects.length,
+    itemListElement: projects.map((project, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      name: project.title,
+      url: `${baseUrl}/projects/${project.slug}`,
+      image: toAbsoluteUrl(project.coverImage, baseUrl),
+    })),
+  };
+}
+
 export function getProjectSchema(project: {
   slug: string;
   title: string;
@@ -113,9 +185,7 @@ export function getProjectSchema(project: {
 }) {
   const baseUrl = getBaseUrl();
   const projectUrl = `${baseUrl}/projects/${project.slug}`;
-  const imageUrl = project.coverImage.startsWith('http')
-    ? project.coverImage
-    : `${baseUrl}${project.coverImage.startsWith('/') ? '' : '/'}${project.coverImage}`;
+  const imageUrl = toAbsoluteUrl(project.coverImage, baseUrl);
 
   return {
     '@type': ['CreativeWork', 'VisualArtwork'],

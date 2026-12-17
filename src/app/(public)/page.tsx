@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import Image from 'next/image';
 import { prisma } from '@/lib/db';
@@ -8,7 +9,12 @@ import {
   StaggerGrid,
   StaggerItem,
 } from '@/components/motion/MotionPrimitives';
-import { getPersonSchema, getWebSiteSchema, getWebPageSchema } from '@/lib/seo';
+import {
+  getPersonSchema,
+  getProjectListSchema,
+  getWebSiteSchema,
+  getWebPageSchema,
+} from '@/lib/seo';
 import {
   ArrowUpRight,
   Briefcase,
@@ -23,6 +29,57 @@ import {
 } from 'lucide-react';
 
 export const revalidate = 60;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const rawSettings = await prisma.siteSettings.findMany({
+    where: {
+      key: {
+        in: [
+          'site_title',
+          'site_description',
+          'author_name',
+          'hero_personal_intro',
+          'about_portrait',
+        ],
+      },
+    },
+  });
+
+  const s = Object.fromEntries(rawSettings.map((item) => [item.key, item.value]));
+  const authorName = s.author_name || 'Marcelo Júnior Cumbe';
+  const title = s.site_title || `${authorName} — Portfólio & CV de Arquitetura`;
+  const description = (
+    s.hero_personal_intro ||
+    s.site_description ||
+    'Portfólio e CV de arquitetura, planeamento físico, modelação BIM e cartografia GIS em Maputo, Moçambique.'
+  ).slice(0, 160);
+  const portrait = s.about_portrait || '/images/about_portrait.jpg';
+
+  return {
+    title,
+    description,
+    alternates: {
+      canonical: '/',
+    },
+    openGraph: {
+      title,
+      description,
+      url: '/',
+      images: [
+        {
+          url: portrait,
+          alt: `${authorName} — Portfólio de Arquitetura`,
+        },
+      ],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+      images: [portrait],
+    },
+  };
+}
 
 export default async function HomePage() {
   const [
@@ -99,13 +156,30 @@ export default async function HomePage() {
   const primaryEducation = educations[0];
 
   const homepageSchema = [
-    getPersonSchema(),
-    getWebSiteSchema(),
+    getPersonSchema({
+      name: authorName,
+      image: portrait,
+      jobTitle: presentationTitle,
+      description: personalIntro,
+      email: authorEmail,
+      locality: workBase,
+      knowsAbout: skills.map((s) => s.name),
+      sameAs: [
+        authorLinkedin,
+        settings.author_instagram || 'https://www.instagram.com/marcellojrc/',
+        'https://github.com/marcellojrc',
+      ],
+    }),
+    getWebSiteSchema({
+      name: settings.site_title || 'MJC Architecture',
+      description: settings.site_description || personalIntro,
+    }),
     getWebPageSchema({
       path: '/',
       name: `${authorName} — Portfólio & CV de Arquitetura, BIM e Planeamento Físico`,
       description: personalIntro,
     }),
+    getProjectListSchema(featuredProjects, 'Obras em Destaque — MJC Architecture'),
   ];
 
   return (

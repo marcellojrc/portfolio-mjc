@@ -2,7 +2,7 @@ import { Metadata } from 'next';
 import { prisma } from '@/lib/db';
 import { ProjectsCatalog } from '@/components/projects/ProjectsCatalog';
 import { JsonLd } from '@/components/seo/JsonLd';
-import { getWebPageSchema } from '@/lib/seo';
+import { getProjectListSchema, getWebPageSchema } from '@/lib/seo';
 
 export const metadata: Metadata = {
   title: 'Projetos Arquitetónicos',
@@ -54,9 +54,14 @@ export default async function ProjectsPage() {
     ],
   });
 
+  const projectsListSchema = getProjectListSchema(
+    projects,
+    'Catálogo de Projetos Arquitetónicos — MJC Architecture'
+  );
+
   return (
     <div className="arch-container py-12 sm:py-20 space-y-12">
-      <JsonLd data={projectsSchema} />
+      <JsonLd data={[projectsSchema, projectsListSchema]} />
       {/* Cabeçalho da Página */}
       <div className="space-y-4 max-w-3xl border-b border-[#f5f1ea]/15 pb-8">
         <span className="text-[11px] font-display uppercase tracking-[0.2em] text-[#e8342a]">

@@ -9,24 +9,41 @@ import {
   StaggerItem,
 } from '@/components/motion/MotionPrimitives';
 import { JsonLd } from '@/components/seo/JsonLd';
-import { getWebPageSchema } from '@/lib/seo';
-
-export const metadata: Metadata = {
-  title: 'Sobre Marcelo Cumbe',
-  description:
-    'Perfil profissional, formação académica, filosofia arquitetónica e ferramentas de Marcelo Júnior Cumbe.',
-  alternates: {
-    canonical: '/about',
-  },
-  openGraph: {
-    title: 'Sobre Marcelo Cumbe | MJC Architecture',
-    description:
-      'Perfil profissional, formação académica, filosofia arquitetónica e ferramentas de Marcelo Júnior Cumbe.',
-    url: '/about',
-  },
-};
+import {
+  getPersonSchema,
+  getWebPageSchema,
+} from '@/lib/seo';
 
 export const revalidate = 60;
+
+export async function generateMetadata(): Promise<Metadata> {
+  const rawSettings = await prisma.siteSettings.findMany({
+    where: {
+      key: { in: ['author_name', 'about_bio_p1', 'about_portrait'] },
+    },
+  });
+  const s = Object.fromEntries(rawSettings.map((item) => [item.key, item.value]));
+  const authorName = s.author_name || 'Marcelo Júnior Cumbe';
+  const description = (
+    s.about_bio_p1 ||
+    'Perfil profissional, formação académica, filosofia arquitetónica e ferramentas de Marcelo Júnior Cumbe.'
+  ).slice(0, 160);
+  const portrait = s.about_portrait || '/images/about_portrait.jpg';
+
+  return {
+    title: `Sobre ${authorName}`,
+    description,
+    alternates: {
+      canonical: '/about',
+    },
+    openGraph: {
+      title: `Sobre ${authorName} | MJC Architecture`,
+      description,
+      url: '/about',
+      images: [{ url: portrait, alt: authorName }],
+    },
+  };
+}
 
 export default async function AboutPage() {
   const [skills, educations, rawSettings] = await Promise.all([
@@ -76,18 +93,28 @@ export default async function AboutPage() {
     },
   ];
 
-  const aboutSchema = getWebPageSchema({
-    path: '/about',
-    name: `Sobre ${authorName} | MJC Architecture`,
-    description:
-      bioP1 ||
-      'Perfil profissional, formação académica e filosofia de Marcelo Júnior Cumbe.',
-    type: 'AboutPage',
-    breadcrumbs: [
-      { name: 'Início', url: '/' },
-      { name: 'Sobre', url: '/about' },
-    ],
-  });
+  const aboutSchema = [
+    getPersonSchema({
+      name: authorName,
+      image: portrait,
+      jobTitle: presentationTitle,
+      description: bioP1,
+      locality: workBase,
+      knowsAbout: skills.map((s) => s.name),
+    }),
+    getWebPageSchema({
+      path: '/about',
+      name: `Sobre ${authorName} | MJC Architecture`,
+      description:
+        bioP1 ||
+        'Perfil profissional, formação académica e filosofia de Marcelo Júnior Cumbe.',
+      type: 'AboutPage',
+      breadcrumbs: [
+        { name: 'Início', url: '/' },
+        { name: 'Sobre', url: '/about' },
+      ],
+    }),
+  ];
 
   return (
     <div className="arch-container py-12 sm:py-20 space-y-20 sm:space-y-32">

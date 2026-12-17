@@ -1,8 +1,19 @@
 import { Metadata } from 'next';
+import { prisma } from '@/lib/db';
 import { ContactForm } from '@/components/contact/ContactForm';
-import { Mail, Phone, MapPin, Linkedin, Instagram, FileText, ArrowUpRight } from 'lucide-react';
+import {
+  Mail,
+  Phone,
+  MapPin,
+  Linkedin,
+  Instagram,
+  FileText,
+  ArrowUpRight,
+} from 'lucide-react';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { getWebPageSchema } from '@/lib/seo';
+
+export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: 'Contacto & Consultoria',
@@ -19,7 +30,35 @@ export const metadata: Metadata = {
   },
 };
 
-export default function ContactPage() {
+export default async function ContactPage() {
+  const rawSettings = await prisma.siteSettings.findMany({
+    where: {
+      key: {
+        in: [
+          'author_email',
+          'author_whatsapp',
+          'author_location',
+          'author_cv_url',
+          'author_linkedin',
+          'author_instagram',
+        ],
+      },
+    },
+  });
+
+  const s = Object.fromEntries(rawSettings.map((item) => [item.key, item.value]));
+
+  const email = s.author_email || 'marcelojuniord07@gmail.com';
+  const whatsappRaw = s.author_whatsapp || '+258847130805';
+  const whatsappDigits = whatsappRaw.replace(/\D/g, '');
+  const whatsappUrl = whatsappDigits ? `https://wa.me/${whatsappDigits}` : 'https://wa.link/qdv2hj';
+  const location = s.author_location || 'Catembe, Rua da Igreja — Maputo, Moçambique';
+  const cvUrl =
+    s.author_cv_url ||
+    'https://drive.google.com/file/d/1PLqDbRhrFCbv4OgxCZhGxB1yKRgxhRoX/view?usp=sharing';
+  const linkedinUrl = s.author_linkedin || 'https://www.linkedin.com/in/marcellojrc/';
+  const instagramUrl = s.author_instagram || 'https://www.instagram.com/marcellojrc/';
+
   const contactSchema = getWebPageSchema({
     path: '/contact',
     name: 'Contacto & Consultoria | MJC Architecture',
@@ -68,7 +107,7 @@ export default function ContactPage() {
 
             <div className="space-y-4">
               <a
-                href="mailto:marcelojuniord07@gmail.com"
+                href={`mailto:${email}`}
                 className="flex items-start gap-3 text-sm text-[#f5f1ea]/80 hover:text-[#e8342a] transition-colors group"
               >
                 <Mail className="w-5 h-5 text-[#e8342a] flex-shrink-0 mt-0.5" />
@@ -76,12 +115,12 @@ export default function ContactPage() {
                   <span className="block text-xs uppercase tracking-widest text-[#f5f1ea]/40">
                     Email
                   </span>
-                  <span className="font-mono text-sm">marcelojuniord07@gmail.com</span>
+                  <span className="font-mono text-sm">{email}</span>
                 </div>
               </a>
 
               <a
-                href="https://wa.link/qdv2hj"
+                href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-start gap-3 text-sm text-[#f5f1ea]/80 hover:text-[#e8342a] transition-colors group"
@@ -91,7 +130,7 @@ export default function ContactPage() {
                   <span className="block text-xs uppercase tracking-widest text-[#f5f1ea]/40">
                     WhatsApp Direto
                   </span>
-                  <span className="font-mono text-sm">+258 84 713 0805</span>
+                  <span className="font-mono text-sm">{whatsappRaw}</span>
                 </div>
               </a>
 
@@ -101,7 +140,7 @@ export default function ContactPage() {
                   <span className="block text-xs uppercase tracking-widest text-[#f5f1ea]/40">
                     Localização do Ateliê
                   </span>
-                  <span>Catembe, Rua da Igreja — Maputo, Moçambique</span>
+                  <span>{location}</span>
                 </div>
               </div>
             </div>
@@ -114,44 +153,50 @@ export default function ContactPage() {
             </h3>
 
             <div className="space-y-3">
-              <a
-                href="https://drive.google.com/file/d/1PLqDbRhrFCbv4OgxCZhGxB1yKRgxhRoX/view?usp=sharing"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between p-3 border border-[#f5f1ea]/15 hover:border-[#e8342a] text-xs font-display uppercase tracking-widest text-[#f5f1ea] transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#e8342a]" />
-                  <span>Curriculum Vitae (PDF)</span>
-                </span>
-                <ArrowUpRight className="w-4 h-4" />
-              </a>
+              {cvUrl && (
+                <a
+                  href={cvUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between p-3 border border-[#f5f1ea]/15 hover:border-[#e8342a] text-xs font-display uppercase tracking-widest text-[#f5f1ea] transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-[#e8342a]" />
+                    <span>Curriculum Vitae (PDF)</span>
+                  </span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+              )}
 
-              <a
-                href="https://www.linkedin.com/in/marcellojrc/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between p-3 border border-[#f5f1ea]/15 hover:border-[#e8342a] text-xs font-display uppercase tracking-widest text-[#f5f1ea] transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Linkedin className="w-4 h-4 text-[#e8342a]" />
-                  <span>LinkedIn / marcellojrc</span>
-                </span>
-                <ArrowUpRight className="w-4 h-4" />
-              </a>
+              {linkedinUrl && (
+                <a
+                  href={linkedinUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between p-3 border border-[#f5f1ea]/15 hover:border-[#e8342a] text-xs font-display uppercase tracking-widest text-[#f5f1ea] transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Linkedin className="w-4 h-4 text-[#e8342a]" />
+                    <span>LinkedIn</span>
+                  </span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+              )}
 
-              <a
-                href="https://www.instagram.com/marcellojrc/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between p-3 border border-[#f5f1ea]/15 hover:border-[#e8342a] text-xs font-display uppercase tracking-widest text-[#f5f1ea] transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <Instagram className="w-4 h-4 text-[#e8342a]" />
-                  <span>Instagram / @marcellojrc</span>
-                </span>
-                <ArrowUpRight className="w-4 h-4" />
-              </a>
+              {instagramUrl && (
+                <a
+                  href={instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between p-3 border border-[#f5f1ea]/15 hover:border-[#e8342a] text-xs font-display uppercase tracking-widest text-[#f5f1ea] transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Instagram className="w-4 h-4 text-[#e8342a]" />
+                    <span>Instagram</span>
+                  </span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+              )}
             </div>
           </div>
         </div>
